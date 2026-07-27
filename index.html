@@ -107,52 +107,7 @@
         display: none;
       }
       #fps-crosshair {
-        position: fixed;
-        left: 50%;
-        top: 50%;
-        width: 24px;
-        height: 24px;
-        transform: translate(-50%, -50%);
-        pointer-events: none;
-        opacity: 0;
-        transition: opacity 0.15s;
-        z-index: 50;
-      }
-      #fps-crosshair.active {
-        opacity: 1;
-      }
-      #fps-crosshair::before,
-      #fps-crosshair::after {
-        content: '';
-        position: absolute;
-        background: rgba(240, 245, 250, 0.92);
-        box-shadow: 0 0 2px rgba(0, 0, 0, 0.85);
-      }
-      /* 十字准心 */
-      #fps-crosshair::before {
-        left: 50%;
-        top: 2px;
-        width: 2px;
-        height: 20px;
-        transform: translateX(-50%);
-      }
-      #fps-crosshair::after {
-        top: 50%;
-        left: 2px;
-        width: 20px;
-        height: 2px;
-        transform: translateY(-50%);
-      }
-      #fps-crosshair .dot {
-        position: absolute;
-        left: 50%;
-        top: 50%;
-        width: 3px;
-        height: 3px;
-        transform: translate(-50%, -50%);
-        border-radius: 50%;
-        background: rgba(255, 90, 70, 0.95);
-        box-shadow: 0 0 3px rgba(0, 0, 0, 0.9);
+        display: none;
       }
       #fps-hint {
         position: fixed;
@@ -180,6 +135,87 @@
         font-family: inherit;
         color: #e0e8f0;
       }
+      #production-panel {
+        position: fixed;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 10px 16px;
+        background: rgba(16, 24, 36, 0.9);
+        border: 1px solid rgba(80, 130, 200, 0.4);
+        border-radius: 10px;
+        pointer-events: auto;
+        z-index: 60;
+      }
+      #production-panel.paused {
+        opacity: 0.55;
+      }
+      #resource-display {
+        font-size: 14px;
+        color: #f0d060;
+        min-width: 90px;
+        font-weight: 600;
+      }
+      #production-panel button {
+        padding: 8px 14px;
+        border: 1px solid rgba(100, 150, 220, 0.5);
+        border-radius: 6px;
+        background: rgba(30, 50, 80, 0.85);
+        color: #d8e4f0;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      #production-panel button:hover:not(:disabled) {
+        background: rgba(45, 75, 120, 0.95);
+      }
+      #production-panel button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      #game-over-overlay {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: rgba(8, 12, 20, 0.82);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.3s;
+        z-index: 200;
+      }
+      #game-over-overlay.visible {
+        opacity: 1;
+        pointer-events: auto;
+      }
+      #game-over-title {
+        font-size: 48px;
+        font-weight: 700;
+        margin-bottom: 24px;
+        text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
+      }
+      #game-over-title.victory {
+        color: #5fd878;
+      }
+      #game-over-title.defeat {
+        color: #f06050;
+      }
+      #game-restart-btn {
+        padding: 12px 32px;
+        font-size: 16px;
+        border: none;
+        border-radius: 8px;
+        background: linear-gradient(135deg, #3a6ea5, #2a5080);
+        color: #fff;
+        cursor: pointer;
+      }
+      #game-restart-btn:hover {
+        background: linear-gradient(135deg, #4a80b8, #356090);
+      }
     </style>
   </head>
   <body>
@@ -188,11 +224,22 @@
     <div id="game-toast"></div>
     <div id="fps-crosshair" aria-hidden="true"><span class="dot"></span></div>
     <div id="fps-hint"><kbd>WASD</kbd> 移动 · <kbd>Shift</kbd> 冲刺 · 鼠标瞄准 · <kbd>左键</kbd> 射击 · <kbd>Ctrl+Alt+Space</kbd> 退出</div>
+    <div id="production-panel">
+      <span id="resource-display">资源: 200</span>
+      <button data-produce="tank">坦克 (100)</button>
+      <button data-produce="infantry">步兵 (30)</button>
+      <button data-produce="aircraft">战机 (150)</button>
+    </div>
+    <div id="game-over-overlay">
+      <div id="game-over-title">胜利！</div>
+      <button id="game-restart-btn">重新开始</button>
+    </div>
     <div id="hud">
       <div id="mode-badge" class="mode-badge">战略模式</div>
       <div class="controls">
         <div><kbd>左键拖拽</kbd> 框选编队 · <kbd>Shift</kbd> 追加</div>
-        <div><kbd>右键</kbd> 地面移动 · <kbd>右键敌人</kbd> 攻击</div>
+        <div><kbd>右键</kbd> 地面移动 · <kbd>右键敌人/建筑</kbd> 攻击</div>
+        <div><kbd>空格</kbd> 暂停/继续 · 下方面板生产单位</div>
         <div><kbd>中键拖拽</kbd> 平移视角 · <kbd>滚轮</kbd> 缩放</div>
         <div><kbd>F</kbd> 接管选中单位 (FPS) · <kbd>Ctrl+Alt+Space</kbd> 退出 FPS</div>
         <div><kbd>方向键</kbd> 平移视角 · FPS: <kbd>WASD</kbd> 移动</div>

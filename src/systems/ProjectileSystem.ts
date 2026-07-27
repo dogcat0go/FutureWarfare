@@ -10,28 +10,47 @@ import type { ECSWorld } from '../ecs/ECSWorld';
 import type { EntityId } from '../core/types';
 import type { Vec3 } from '../core/types';
 import { vec3Distance } from '../core/types';
-import { DamageCalculator } from '../combat/DamageCalculator';
 import type { HitEvent } from '../systems/CombatSystem';
 import {
   applySpread,
   muzzleOffset,
   sampleTrajectory,
+  advanceHoming,
   ProjectileShape,
+  ProjectileDelivery,
   type ProjectileProfile,
 } from '../combat/ProjectileTypes';
 import { getProjectileProfile } from '../combat/ProjectileProfiles';
+import {
+  hitResolutionForWeapon,
+  HitResolution,
+  resolveProjectileHit,
+} from '../combat/ProjectileHitResolver';
 import type { WeaponSpec } from '../components/Combat';
 import { GameModeType } from '../core/types';
+import type { TerrainProvider } from '../world/TerrainProvider';
 
 const RTS_VISUAL_SCALE = 2.5;
 const RTS_MIN_FLIGHT_TIME = 0.35;
 const RTS_TRAIL_SCALE = 2.5;
+const RTS_SHELL_MIN_FLIGHT_TIME = 0.85;
+const EXPLOSION_DURATION_MS = 520;
+const SPLASH_GROUND_OFFSET = 0.05;
 
 interface PendingDamage {
   attackerId: EntityId;
-  targetId: EntityId;
+  targetId: EntityId | null;
   weapon: WeaponSpec;
   rangeFactor: number;
+}
+
+interface ActiveExplosion {
+  ringMesh: MeshType;
+  discMesh: MeshType;
+  startTime: number;
+  durationMs: number;
+  radius: number;
+  groundY: number;
 }
 
 interface TrailSegment {
@@ -47,6 +66,8 @@ interface ActiveProjectile {
   origin: Vec3;
   target: Vec3;
   elapsed: number;
+  /** Homing 时追踪的实体；FixedImpact 为 null */
+  trackTargetId: EntityId | null;
   pending: PendingDamage | null;
 }
 
@@ -55,14 +76,20 @@ interface ActiveProjectile {
  */
 export class ProjectileSystem {
   private projectiles: ActiveProjectile[] = [];
+  private explosions: ActiveExplosion[] = [];
   private hitEvents: HitEvent[] = [];
   private meshPool: MeshType[] = [];
   private trailPool: MeshType[] = [];
+  private explosionPool: MeshType[] = [];
+  private splashDiscPool: MeshType[] = [];
   private streakPool: MeshType[] = [];
   private nextId = 0;
   private visualMode: GameModeType = GameModeType.RTS;
 
-  constructor(private scene: Scene) {}
+  constructor(
+    private scene: Scene,
+    private terrain: TerrainProvider,
+  ) {}
 
   /** 根据当前游戏模式调整弹道可见度（RTS 俯视需要更大、更慢） */
   setVisualMode(mode: GameModeType): void {
@@ -77,8 +104,10 @@ export class ProjectileSystem {
     return this.isRtsView ? RTS_VISUAL_SCALE : 1;
   }
 
-  private get minFlightTime(): number {
-    return this.isRtsView ? RTS_MIN_FLIGHT_TIME : 0;
+  private getMinFlightTime(profile: ProjectileProfile): number {
+    if (!this.isRtsView) return 0;
+    if (profile.shape === ProjectileShape.Shell) return RTS_SHELL_MIN_FLIGHT_TIME;
+    return RTS_MIN_FLIGHT_TIME;
   }
 
   /** RTS / 自动攻击开火 */
@@ -92,10 +121,12 @@ export class ProjectileSystem {
     const attackerTransform = world.getComponent(attackerId, 'transform');
     const targetTransform = world.getComponent(targetId, 'transform');
     const attackerUnit = world.getComponent(attackerId, 'unit');
-    if (!attackerTransform || !targetTransform || !attackerUnit) return;
+    const attackerBuilding = world.getComponent(attackerId, 'building');
+    if (!attackerTransform || !targetTransform) return;
 
+    const muzzleRadius = attackerUnit?.radius ?? attackerBuilding?.radius ?? 1;
     const profile = getProjectileProfile(weapon.projectileProfileId);
-    const muzzleY = attackerTransform.position.y + muzzleOffset(attackerUnit.radius, profile);
+    const muzzleY = attackerTransform.position.y + muzzleOffset(muzzleRadius, profile);
     const origin: Vec3 = {
       x: attackerTransform.position.x,
       y: muzzleY,
@@ -103,7 +134,10 @@ export class ProjectileSystem {
     };
 
     const targetUnit = world.getComponent(targetId, 'unit');
-    const targetHeight = targetUnit ? targetUnit.radius * 1.6 : attackerUnit.radius * 1.6;
+    const targetBuilding = world.getComponent(targetId, 'building');
+    const targetHeight = targetUnit
+      ? targetUnit.radius * 1.6
+      : (targetBuilding?.radius ?? 1) * 1.2;
     const baseDir = {
       x: targetTransform.position.x - origin.x,
       y: targetTransform.position.y + targetHeight - origin.y,
@@ -178,7 +212,9 @@ export class ProjectileSystem {
     this.applyProjectileScale(mesh, profile);
     this.alignMeshToDirection(mesh, origin, target);
 
-    const streak = this.isRtsView ? this.acquireStreakMesh(profile) : null;
+    const streak = this.isRtsView && profile.shape !== ProjectileShape.Shell
+      ? this.acquireStreakMesh(profile)
+      : null;
     if (streak) {
       streak.setEnabled(true);
       this.updateStreak(streak, origin, origin, profile);
@@ -192,8 +228,52 @@ export class ProjectileSystem {
       origin: { ...origin },
       target: { ...target },
       elapsed: 0,
+      trackTargetId: profile.delivery === ProjectileDelivery.Homing && pending?.targetId != null
+        ? pending.targetId
+        : null,
       pending,
     });
+  }
+
+  private refreshHomingTarget(world: ECSWorld, proj: ActiveProjectile): void {
+    if (proj.profile.delivery !== ProjectileDelivery.Homing || proj.trackTargetId == null) return;
+
+    const targetTransform = world.getComponent(proj.trackTargetId, 'transform');
+    const targetUnit = world.getComponent(proj.trackTargetId, 'unit');
+    const targetHealth = world.getComponent(proj.trackTargetId, 'health');
+    if (!targetTransform || !targetUnit || !targetHealth || targetHealth.isDead) return;
+
+    const targetHeight = targetUnit.radius * 1.6;
+    proj.target = {
+      x: targetTransform.position.x,
+      y: targetTransform.position.y + targetHeight,
+      z: targetTransform.position.z,
+    };
+  }
+
+  private resolveImpact(
+    world: ECSWorld,
+    proj: ActiveProjectile,
+    impactPosition: Vec3,
+  ): void {
+    if (!proj.pending) return;
+
+    const { attackerId, targetId, weapon, rangeFactor } = proj.pending;
+    resolveProjectileHit({
+      world,
+      attackerId,
+      weapon,
+      rangeFactor,
+      impactPosition,
+      targetId,
+    }, this.hitEvents);
+
+    if (hitResolutionForWeapon(weapon) === HitResolution.Explosion) {
+      const radius = weapon.explosionRadius ?? 0;
+      if (radius > 0) {
+        this.spawnExplosionEffect(impactPosition, radius);
+      }
+    }
   }
 
   update(world: ECSWorld, dt: number): void {
@@ -204,13 +284,22 @@ export class ProjectileSystem {
       const proj = this.projectiles[i];
       proj.elapsed += dt;
 
-      const sample = sampleTrajectory(
-        proj.profile,
-        proj.origin,
-        proj.target,
-        proj.elapsed,
-        this.minFlightTime,
-      );
+      this.refreshHomingTarget(world, proj);
+
+      const currentPos = {
+        x: proj.mesh.position.x,
+        y: proj.mesh.position.y,
+        z: proj.mesh.position.z,
+      };
+      const sample = proj.profile.delivery === ProjectileDelivery.Homing
+        ? advanceHoming(proj.profile, currentPos, proj.target, dt)
+        : sampleTrajectory(
+            proj.profile,
+            proj.origin,
+            proj.target,
+            proj.elapsed,
+            this.getMinFlightTime(proj.profile),
+          );
       proj.mesh.position.set(sample.position.x, sample.position.y, sample.position.z);
       this.applyProjectileScale(proj.mesh, proj.profile);
       this.alignMeshToDirection(proj.mesh, sample.position, proj.target);
@@ -222,42 +311,14 @@ export class ProjectileSystem {
       this.emitTrail(proj, sample.position, now);
 
       if (sample.arrived) {
-        if (proj.pending) {
-          this.applyDamage(world, proj.pending);
-        }
+        this.resolveImpact(world, proj, sample.position);
         this.releaseProjectile(proj);
         this.projectiles.splice(i, 1);
       }
     }
 
     this.updateTrailFade(now);
-  }
-
-  private applyDamage(world: ECSWorld, pending: PendingDamage): void {
-    const targetHealth = world.getComponent(pending.targetId, 'health');
-    const targetTransform = world.getComponent(pending.targetId, 'transform');
-    if (!targetHealth || targetHealth.isDead || !targetTransform) return;
-
-    const result = DamageCalculator.compute({
-      baseDamage: pending.weapon.damage,
-      damageType: pending.weapon.damageType,
-      armorPenetration: pending.weapon.armorPenetration,
-      targetArmor: targetHealth.armor,
-      rangeFactor: pending.rangeFactor,
-    });
-
-    targetHealth.current = Math.max(0, targetHealth.current - result.finalDamage);
-    if (targetHealth.current <= 0) {
-      targetHealth.isDead = true;
-      targetHealth.current = 0;
-    }
-
-    this.hitEvents.push({
-      attackerId: pending.attackerId,
-      targetId: pending.targetId,
-      damage: result.finalDamage,
-      position: { ...targetTransform.position },
-    });
+    this.updateExplosionEffects(now);
   }
 
   private applyProjectileScale(mesh: MeshType, profile: ProjectileProfile): void {
@@ -401,6 +462,21 @@ export class ProjectileSystem {
           this.scene,
         );
         break;
+      case ProjectileShape.Shell:
+        mesh = MeshBuilder.CreateSphere(
+          name,
+          { diameter: Math.max(w, h, l) * 2, segments: 10 },
+          this.scene,
+        );
+        break;
+      case ProjectileShape.Lightning:
+        mesh = MeshBuilder.CreateCylinder(
+          name,
+          { height: l, diameterTop: 0.02, diameterBottom: Math.max(w, h) * 2.5, tessellation: 4 },
+          this.scene,
+        );
+        mesh.rotation.x = Math.PI / 2;
+        break;
       default:
         mesh = MeshBuilder.CreateSphere(
           name,
@@ -465,6 +541,112 @@ export class ProjectileSystem {
     this.meshPool.push(proj.mesh);
   }
 
+  private spawnExplosionEffect(center: Vec3, weaponRadius: number): void {
+    const groundY = this.terrain.getSurfaceHeight(center.x, center.z) + SPLASH_GROUND_OFFSET;
+    const ringMesh = this.acquireSplashRingMesh();
+    const discMesh = this.acquireSplashDiscMesh();
+
+    ringMesh.setEnabled(true);
+    discMesh.setEnabled(true);
+    ringMesh.position.set(center.x, groundY, center.z);
+    discMesh.position.set(center.x, groundY, center.z);
+
+    const diameter = weaponRadius * 2;
+    ringMesh.scaling.set(diameter, diameter, diameter);
+    discMesh.scaling.set(weaponRadius, 1, weaponRadius);
+
+    this.explosions.push({
+      ringMesh,
+      discMesh,
+      startTime: performance.now(),
+      durationMs: EXPLOSION_DURATION_MS,
+      radius: weaponRadius,
+      groundY,
+    });
+  }
+
+  private updateExplosionEffects(now: number): void {
+    for (let i = this.explosions.length - 1; i >= 0; i--) {
+      const exp = this.explosions[i];
+      const elapsed = now - exp.startTime;
+      const t = elapsed / exp.durationMs;
+
+      if (t >= 1) {
+        this.recycleSplashRingMesh(exp.ringMesh);
+        this.recycleSplashDiscMesh(exp.discMesh);
+        this.explosions.splice(i, 1);
+        continue;
+      }
+
+      const fade = 1 - t;
+      exp.ringMesh.position.y = exp.groundY;
+      exp.discMesh.position.y = exp.groundY;
+
+      const ringMat = exp.ringMesh.material as StandardMaterial;
+      ringMat.alpha = 0.85 * fade;
+
+      const discMat = exp.discMesh.material as StandardMaterial;
+      discMat.alpha = 0.35 * fade;
+    }
+  }
+
+  private acquireSplashRingMesh(): MeshType {
+    const pooled = this.explosionPool.pop();
+    if (pooled) return pooled;
+
+    const mesh = MeshBuilder.CreateTorus(
+      `splash_ring_${Math.random()}`,
+      { diameter: 1, thickness: 0.06, tessellation: 48, sideOrientation: Mesh.DOUBLESIDE },
+      this.scene,
+    );
+    mesh.rotation.x = Math.PI / 2;
+    const mat = new StandardMaterial(`splash_ring_mat_${Math.random()}`, this.scene);
+    mat.diffuseColor = new Color3(1, 0.75, 0.2);
+    mat.emissiveColor = new Color3(0.95, 0.55, 0.05);
+    mat.alpha = 0.85;
+    mat.disableLighting = true;
+    mesh.material = mat;
+    mesh.isPickable = false;
+    mesh.renderingGroupId = 2;
+    return mesh;
+  }
+
+  private recycleSplashRingMesh(mesh: MeshType): void {
+    mesh.setEnabled(false);
+    const mat = mesh.material as StandardMaterial;
+    mat.alpha = 0.85;
+    this.explosionPool.push(mesh);
+  }
+
+  private acquireSplashDiscMesh(): MeshType {
+    const pooled = this.splashDiscPool.pop();
+    if (pooled) return pooled;
+
+    const mesh = MeshBuilder.CreateDisc(
+      `splash_disc_${Math.random()}`,
+      { radius: 1, tessellation: 48, sideOrientation: Mesh.DOUBLESIDE },
+      this.scene,
+    );
+    mesh.rotation.x = Math.PI / 2;
+    const mat = new StandardMaterial(`splash_disc_mat_${Math.random()}`, this.scene);
+    mat.diffuseColor = new Color3(1, 0.6, 0.15);
+    mat.emissiveColor = new Color3(0.7, 0.25, 0.05);
+    mat.alpha = 0.35;
+    mat.disableLighting = true;
+    mat.backFaceCulling = false;
+    mesh.material = mat;
+    mesh.isPickable = false;
+    mesh.renderingGroupId = 2;
+    return mesh;
+  }
+
+  private recycleSplashDiscMesh(mesh: MeshType): void {
+    mesh.setEnabled(false);
+    const mat = mesh.material as StandardMaterial;
+    mat.alpha = 0.35;
+    this.splashDiscPool.push(mesh);
+  }
+
   getHitEvents(): HitEvent[] {
     return this.hitEvents;
   }
@@ -475,12 +657,21 @@ export class ProjectileSystem {
       proj.streak?.dispose();
       for (const seg of proj.trail) seg.mesh.dispose();
     }
+    for (const exp of this.explosions) {
+      exp.ringMesh.dispose();
+      exp.discMesh.dispose();
+    }
     for (const mesh of this.meshPool) mesh.dispose();
     for (const mesh of this.trailPool) mesh.dispose();
     for (const mesh of this.streakPool) mesh.dispose();
+    for (const mesh of this.explosionPool) mesh.dispose();
+    for (const mesh of this.splashDiscPool) mesh.dispose();
     this.projectiles = [];
+    this.explosions = [];
     this.meshPool = [];
     this.trailPool = [];
     this.streakPool = [];
+    this.explosionPool = [];
+    this.splashDiscPool = [];
   }
 }

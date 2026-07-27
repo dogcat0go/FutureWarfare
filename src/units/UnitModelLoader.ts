@@ -192,8 +192,9 @@ function applyNormalizedScale(
   root.computeWorldMatrix(true);
   refreshAllBounds(root);
 
-  const centered = measureWorldExtents(root);
-  root.position.set(-centered.center.x, -centered.center.y, -centered.center.z);
+  const aligned = measureWorldExtents(root);
+  // 脚底对齐 wrapper 原点 Y=0，水平方向居中
+  root.position.set(-aligned.center.x, -aligned.min.y, -aligned.center.z);
   root.computeWorldMatrix(true);
 
   return clamped;

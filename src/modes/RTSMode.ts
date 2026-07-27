@@ -14,7 +14,7 @@ import {
   screenRectsOverlap,
 } from '../utils/screenProjection';
 import type { GameToast } from '../ui/GameToast';
-import type { SelectionAreaSystem } from '../rendering/SelectionAreaSystem';
+import { getEntityFaction, canWeaponTargetDomain, getTargetDomain } from '../combat/TargetingRules';
 
 export type FormationMoveResult =
   | { ok: true; unitCount: number }
@@ -42,7 +42,6 @@ export class RTSMode {
     private selection: SelectionManager,
     private terrain: TerrainProvider,
     private toast: GameToast,
-    private selectionArea: SelectionAreaSystem,
     selectionBoxEl: HTMLElement,
   ) {
     this.selectionBox = selectionBoxEl;
@@ -119,8 +118,6 @@ export class RTSMode {
       this.selectionBox.style.top = `${y1}px`;
       this.selectionBox.style.width = `${x2 - x1}px`;
       this.selectionBox.style.height = `${y2 - y1}px`;
-
-      this.updateDragAreaPreview(e.clientX, e.clientY);
     });
 
     const finishPointer = (e: PointerEvent): void => {
@@ -152,7 +149,7 @@ export class RTSMode {
       e.preventDefault();
       if (this.sceneManager.getActiveMode() !== GameModeType.RTS) return;
       const pick = this.toPick(e.clientX, e.clientY);
-      const enemyId = this.pickEnemyUnit(pick.x, pick.y);
+      const enemyId = this.pickEnemyTarget(pick.x, pick.y);
       if (enemyId != null) {
         this.issueAttackCommand(enemyId);
       } else {
@@ -173,7 +170,6 @@ export class RTSMode {
     this.dragStart = null;
     this.isDragging = false;
     this.selectionBox.style.display = 'none';
-    this.selectionArea.hideDragArea();
   }
 
   private pickSelect(pickX: number, pickY: number, additive: boolean): void {
@@ -247,41 +243,6 @@ export class RTSMode {
     } else {
       this.toast.info('框选区域内没有己方单位');
     }
-  }
-
-  private updateDragAreaPreview(clientX: number, clientY: number): void {
-    if (!this.dragStart) return;
-
-    const corners = [
-      this.toPick(this.dragStart.clientX, this.dragStart.clientY),
-      this.toPick(clientX, this.dragStart.clientY),
-      this.toPick(clientX, clientY),
-      this.toPick(this.dragStart.clientX, clientY),
-    ];
-
-    const worldPts: { x: number; z: number }[] = [];
-    for (const c of corners) {
-      const w = this.pickTerrain(c.x, c.y);
-      if (w) worldPts.push(w);
-    }
-
-    if (worldPts.length < 2) {
-      this.selectionArea.hideDragArea();
-      return;
-    }
-
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
-    for (const p of worldPts) {
-      minX = Math.min(minX, p.x);
-      maxX = Math.max(maxX, p.x);
-      minZ = Math.min(minZ, p.z);
-      maxZ = Math.max(maxZ, p.z);
-    }
-
-    this.selectionArea.showDragArea(minX, maxX, minZ, maxZ);
   }
 
   private pruneDeadFromSelection(selected: EntityId[], alive: EntityId[]): void {
@@ -370,14 +331,18 @@ export class RTSMode {
     }
 
     const targetUnit = this.world.getComponent(targetId, 'unit');
+    const targetBuilding = this.world.getComponent(targetId, 'building');
     const targetHealth = this.world.getComponent(targetId, 'health');
-    if (!targetUnit || targetUnit.faction !== Faction.Enemy) {
-      const reason = '只能攻击敌方单位';
+    const targetFaction = getEntityFaction(this.world, targetId);
+    const targetName = targetUnit?.displayName ?? targetBuilding?.displayName ?? '目标';
+
+    if (targetFaction !== Faction.Enemy) {
+      const reason = '只能攻击敌方目标';
       this.toast.error(reason);
       return { ok: false, reason };
     }
     if (!targetHealth || targetHealth.isDead) {
-      const reason = '目标已阵亡';
+      const reason = '目标已被摧毁';
       this.toast.error(reason);
       return { ok: false, reason };
     }
@@ -401,10 +366,12 @@ export class RTSMode {
     }
 
     let assigned = 0;
+    const targetDomain = getTargetDomain(this.world, targetId);
     for (const id of alive) {
       const combat = this.world.getComponent(id, 'combat');
       const movement = this.world.getComponent(id, 'movement');
       if (!combat || !movement) continue;
+      if (!canWeaponTargetDomain(combat.weapon, targetDomain)) continue;
       combat.targetId = targetId;
       movement.moveTarget = null;
       movement.faceTarget = null;
@@ -412,33 +379,33 @@ export class RTSMode {
     }
 
     if (assigned === 0) {
-      const reason = '单位缺少战斗组件，无法下达攻击指令';
+      const reason = '选中单位无法攻击该目标（武器未配置对空能力）';
       this.toast.error(reason);
       return { ok: false, reason };
     }
 
     this.toast.success(
-      `${assigned} 个单位正在攻击 ${targetUnit.displayName}（${targetHealth.current}/${targetHealth.max} HP）`,
+      `${assigned} 个单位正在攻击 ${targetName}（${targetHealth.current}/${targetHealth.max} HP）`,
     );
-    return { ok: true, unitCount: assigned, targetName: targetUnit.displayName };
+    return { ok: true, unitCount: assigned, targetName };
   }
 
-  private pickEnemyUnit(pickX: number, pickY: number): EntityId | null {
+  private pickEnemyTarget(pickX: number, pickY: number): EntityId | null {
     const pick = this.sceneManager.scene.pick(
       pickX,
       pickY,
-      (mesh) => this.isEnemyUnitMesh(mesh),
+      (mesh) => this.isEnemyTargetMesh(mesh),
     );
     if (!pick?.hit || !pick.pickedMesh) return null;
     return this.meshToEntity(pick.pickedMesh);
   }
 
-  private isEnemyUnitMesh(mesh: AbstractMesh): boolean {
+  private isEnemyTargetMesh(mesh: AbstractMesh): boolean {
     const entityId = this.meshToEntity(mesh);
     if (entityId == null) return false;
-    const unit = this.world.getComponent(entityId, 'unit');
+    const faction = getEntityFaction(this.world, entityId);
     const health = this.world.getComponent(entityId, 'health');
-    return unit?.faction === Faction.Enemy && !health?.isDead;
+    return faction === Faction.Enemy && !health?.isDead;
   }
 
   private pickTerrain(pickX: number, pickY: number): { x: number; z: number } | null {
@@ -453,7 +420,6 @@ export class RTSMode {
 
     const anyGroundPick = scene.pick(pickX, pickY, (mesh) =>
       !this.isPlayerUnitMesh(mesh) &&
-      !mesh.name.startsWith('selection_ring_') &&
       !mesh.name.startsWith('selection_'),
     );
     if (anyGroundPick?.hit && anyGroundPick.pickedPoint) {
@@ -518,6 +484,11 @@ export class RTSMode {
       if (!root) continue;
       if (root === mesh) return id;
       if (root.getChildMeshes(false).includes(mesh)) return id;
+    }
+    for (const id of this.world.query('renderable', 'building')) {
+      const root = this.world.getComponent(id, 'renderable')!.root;
+      if (!root) continue;
+      if (root === mesh) return id;
     }
     return null;
   }

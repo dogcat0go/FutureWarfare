@@ -1,9 +1,7 @@
 import type { ECSWorld } from '../ecs/ECSWorld';
 import type { EntityId } from '../core/types';
 import {
-  vec3,
   vec3Length,
-  vec3Normalize,
   vec3Scale,
   normalizeAngle,
 } from '../core/types';
@@ -14,8 +12,11 @@ import {
   dampForDt,
 } from '../components/Movement';
 import type { TerrainProvider } from '../world/TerrainProvider';
+import { forwardFromYaw } from '../components/Transform';
 
 const GROUND_SNAP_SPEED = 20;
+/** 与目标朝向误差小于此值（弧度）才允许前进 */
+const TURN_ALIGN_THRESHOLD = 0.1;
 
 /**
  * 运动积分系统
@@ -109,10 +110,21 @@ export class MovementSystem {
       return;
     }
 
+    if (unit.targetDomain === 'air') {
+      const surfaceY = this.terrain.getSurfaceHeight(transform.position.x, transform.position.z);
+      const cruiseY = surfaceY + unit.flightAltitude;
+      const gap = cruiseY - transform.position.y;
+      transform.position.y += gap * Math.min(1, dt * GROUND_SNAP_SPEED);
+      if (movement.moveTarget) {
+        movement.moveTarget.y = cruiseY;
+      }
+      return;
+    }
+
     const standY = this.terrain.getStandHeight(
       transform.position.x,
       transform.position.z,
-      unit.radius,
+      unit.capsuleHalfHeight,
     );
 
     const gap = standY - transform.position.y;
@@ -126,7 +138,7 @@ export class MovementSystem {
       movement.moveTarget.y = this.terrain.getStandHeight(
         movement.moveTarget.x,
         movement.moveTarget.z,
-        unit.radius,
+        unit.capsuleHalfHeight,
       );
     }
   }
@@ -143,42 +155,50 @@ export class MovementSystem {
       const unit = world.getComponent(id, 'unit');
       const stopDist = (unit?.radius ?? 0.5) * 1.5;
 
-      if (dist > stopDist) {
-        const len = Math.sqrt(
-          (movement.moveTarget.x - transform.position.x) ** 2 +
-          (movement.moveTarget.z - transform.position.z) ** 2,
-        );
-        if (len > 1e-4) {
-          const desired = vec3Scale(
-            vec3Normalize(vec3SubFlat(movement.moveTarget, transform.position)),
-            movement.maxAcceleration,
-          );
-          applyAcceleration(movement, desired);
-        }
-      } else {
+      if (dist <= stopDist) {
         movement.moveTarget = null;
         movement.velocity = vec3Scale(movement.velocity, 0.5);
+      } else {
+        const dx = movement.moveTarget.x - transform.position.x;
+        const dz = movement.moveTarget.z - transform.position.z;
+        const travelYaw = Math.atan2(dx, dz);
+        const yawDiff = normalizeAngle(travelYaw - transform.yaw);
+
+        if (Math.abs(yawDiff) > TURN_ALIGN_THRESHOLD) {
+          this.applyTurnToward(movement, yawDiff, dt);
+          movement.velocity.x = 0;
+          movement.velocity.z = 0;
+        } else {
+          const forward = forwardFromYaw(transform.yaw);
+          applyAcceleration(
+            movement,
+            vec3Scale(forward, movement.maxAcceleration),
+          );
+        }
       }
-    }
-
-    const facePoint = movement.faceTarget ?? movement.moveTarget;
-    if (facePoint) {
-      const dx = facePoint.x - transform.position.x;
-      const dz = facePoint.z - transform.position.z;
-      const targetYaw = Math.atan2(dx, dz);
-      const yawDiff = normalizeAngle(targetYaw - transform.yaw);
-
-      if (Math.abs(yawDiff) > 0.05) {
-        const desiredOmega = Math.sign(yawDiff) * movement.maxAngularSpeed;
-        const alpha = (desiredOmega - movement.angularVelocity) / Math.max(dt, 0.001);
-        applyAngularAcceleration(movement, alpha);
+    } else if (movement.faceTarget) {
+      const dx = movement.faceTarget.x - transform.position.x;
+      const dz = movement.faceTarget.z - transform.position.z;
+      if (dx * dx + dz * dz > 1e-6) {
+        const targetYaw = Math.atan2(dx, dz);
+        const yawDiff = normalizeAngle(targetYaw - transform.yaw);
+        if (Math.abs(yawDiff) > TURN_ALIGN_THRESHOLD) {
+          this.applyTurnToward(movement, yawDiff, dt);
+        }
       }
     }
   }
-}
 
-function vec3SubFlat(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) {
-  return vec3(a.x - b.x, 0, a.z - b.z);
+  /** RTS 原地转向：对准目标 yaw 后再允许线速度 */
+  private applyTurnToward(
+    movement: import('../components/Movement').Movement,
+    yawDiff: number,
+    dt: number,
+  ): void {
+    const desiredOmega = Math.sign(yawDiff) * movement.maxAngularSpeed;
+    const alpha = (desiredOmega - movement.angularVelocity) / Math.max(dt, 0.001);
+    applyAngularAcceleration(movement, alpha);
+  }
 }
 
 function vec3DistanceFlat(

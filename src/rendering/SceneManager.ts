@@ -129,7 +129,6 @@ export class SceneManager {
   syncFPSCamera(
     world: ECSWorld,
     possessedId: number,
-    eyeHeight: number,
     yaw: number,
     pitch: number,
   ): void {
@@ -137,13 +136,39 @@ export class SceneManager {
     if (!transform) return;
 
     const pos = transform.position;
-    this.fpsCamera.position.set(pos.x, pos.y + eyeHeight, pos.z);
+    const cfg = FpsViewConfig;
     const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const forwardX = Math.sin(yaw);
+    const forwardZ = Math.cos(yaw);
+
+    if (cfg.viewMode === 'thirdPerson') {
+      const pivotY = pos.y + cfg.thirdPersonPivotHeight;
+      const rightX = Math.cos(yaw);
+      const rightZ = -Math.sin(yaw);
+      this.fpsCamera.position.set(
+        pos.x - forwardX * cfg.thirdPersonDistance + rightX * cfg.thirdPersonShoulder,
+        pivotY + cfg.thirdPersonHeight,
+        pos.z - forwardZ * cfg.thirdPersonDistance + rightZ * cfg.thirdPersonShoulder,
+      );
+      const aimDist = 30;
+      this.fpsCamera.setTarget(
+        new Vector3(
+          pos.x + forwardX * cosP * aimDist,
+          pivotY + sinP * aimDist,
+          pos.z + forwardZ * cosP * aimDist,
+        ),
+      );
+      return;
+    }
+
+    const eyeY = pos.y + cfg.eyeHeight;
+    this.fpsCamera.position.set(pos.x, eyeY, pos.z);
     this.fpsCamera.setTarget(
       new Vector3(
-        pos.x + Math.sin(yaw) * cosP,
-        pos.y + eyeHeight + Math.sin(pitch),
-        pos.z + Math.cos(yaw) * cosP,
+        pos.x + forwardX * cosP,
+        eyeY + sinP,
+        pos.z + forwardZ * cosP,
       ),
     );
   }

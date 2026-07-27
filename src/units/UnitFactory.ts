@@ -7,7 +7,12 @@ import {
 } from '@babylonjs/core';
 import { ECSWorld } from '../ecs/ECSWorld';
 import { createTransform } from '../components/Transform';
-import { movementFromProfile, getUnitDefinition } from './UnitDefinition';
+import {
+  movementFromProfile,
+  getUnitDefinition,
+  unitCapsuleHalfHeight,
+  explosionRadiusFromFootprint,
+} from './UnitDefinition';
 import { createHealth } from '../components/Health';
 import { createCombat } from '../components/Combat';
 import { createUnit } from '../components/Unit';
@@ -48,21 +53,39 @@ export class UnitFactory {
     const def = getUnitDefinition(definitionId);
     const id = this.world.createEntity();
 
-    const y = this.terrain.getStandHeight(x, z, def.radius);
+    const capsuleHalfHeight = unitCapsuleHalfHeight(def.radius, def.visual.heightScale);
+    const y = def.targetDomain === 'air'
+      ? this.terrain.getSurfaceHeight(x, z) + def.flightAltitude
+      : this.terrain.getStandHeight(x, z, capsuleHalfHeight);
     const placeholder = this.createPlaceholderMesh(def.id, def.visual, def.radius);
     placeholder.position.set(x, y, z);
 
     const renderable = createRenderable(placeholder);
+    renderable.visualAltitudeOffset = def.visual.visualAltitudeOffset ?? 0;
     const hasModelPath = Boolean(def.visual.modelPath);
 
     this.world.addComponent(id, 'transform', createTransform(x, y, z, yaw));
     this.world.addComponent(id, 'movement', movementFromProfile(def.movement));
     this.world.addComponent(id, 'health', createHealth(def.health, def.armor));
-    this.world.addComponent(id, 'combat', createCombat({ ...def.weapon }));
+    const weapon = { ...def.weapon };
+    if (weapon.explosionRadius != null && weapon.explosionRadius > 0) {
+      weapon.explosionRadius = explosionRadiusFromFootprint(def.radius);
+    }
+    this.world.addComponent(id, 'combat', createCombat(weapon));
     this.world.addComponent(
       id,
       'unit',
-      createUnit(def.id, def.displayName, faction, def.radius, def.mass),
+      createUnit(
+        def.id,
+        def.displayName,
+        faction,
+        def.radius,
+        def.mass,
+        capsuleHalfHeight,
+        def.category,
+        def.targetDomain,
+        def.flightAltitude,
+      ),
     );
     this.world.addComponent(id, 'controllable', createControllable());
     this.world.addComponent(id, 'renderable', renderable);
@@ -74,6 +97,7 @@ export class UnitFactory {
         def.id,
         def.visual,
         def.radius,
+        capsuleHalfHeight,
         placeholder,
       );
       if (!attached) {
@@ -89,6 +113,7 @@ export class UnitFactory {
     name: string,
     visual: UnitVisualProfile,
     radius: number,
+    capsuleHalfHeight: number,
     placeholder: AbstractMesh,
   ): Promise<boolean> {
     if (!visual.modelPath) return false;
@@ -131,10 +156,16 @@ export class UnitFactory {
       renderable.modelYawOffset = visual.modelYawOffset ?? 0;
       renderable.modelFootOffsetY = 0;
       renderable.usesExternalModel = true;
-      renderable.visualOffsetY = 0;
+      // 逻辑中心在胶囊中点；glTF 脚底在 wrapper 原点 → 根节点 Y 偏移
+      renderable.visualOffsetY =
+        -capsuleHalfHeight + (visual.groundOffsetY ?? 0);
 
       this.tagEntityMeshes(root, entityId);
-      root.position.set(transform.position.x, transform.position.y, transform.position.z);
+      root.position.set(
+        transform.position.x,
+        transform.position.y + renderable.visualOffsetY + renderable.visualAltitudeOffset,
+        transform.position.z,
+      );
       root.rotationQuaternion = null;
       root.rotation.set(0, transform.yaw, 0);
       enableUnitHierarchy(root);
@@ -224,7 +255,14 @@ export class UnitFactory {
       case 'cylinder':
         body = MeshBuilder.CreateCylinder(
           `${name}_placeholder`,
-          { height, diameter: width * 2, tessellation: 8 },
+          { height, diameter: width * 2, tessellation: 16 },
+          this.scene,
+        );
+        break;
+      case 'triangle':
+        body = MeshBuilder.CreateCylinder(
+          `${name}_placeholder`,
+          { height, diameterTop: 0, diameterBottom: width * 2, tessellation: 3 },
           this.scene,
         );
         break;
@@ -234,7 +272,6 @@ export class UnitFactory {
           { height, radius: width, tessellation: 8 },
           this.scene,
         );
-        body.rotation.x = Math.PI / 2;
         break;
     }
 

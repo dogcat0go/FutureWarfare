@@ -10,6 +10,7 @@ export interface ComponentMap {
   health: import('../components/Health').Health;
   combat: import('../components/Combat').Combat;
   unit: import('../components/Unit').Unit;
+  building: import('../components/Building').Building;
   controllable: import('../components/Controllable').Controllable;
   renderable: import('../components/Renderable').Renderable;
   ai: import('../components/AI').AI;

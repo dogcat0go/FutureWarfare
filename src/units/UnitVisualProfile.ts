@@ -2,7 +2,8 @@
 export type UnitMeshKind =
   | 'capsule'
   | 'box'
-  | 'cylinder';
+  | 'cylinder'
+  | 'triangle';
 
 export interface UnitVisualProfile {
   /** 当前使用的几何体类型；后期可扩展为 gltf 等 */
@@ -19,12 +20,23 @@ export interface UnitVisualProfile {
   modelPath?: string;
   /** 在自动归一化高度上的额外倍率（千兵规模建议 0.8~1.2 微调） */
   modelScale?: number;
-  /** FPS 模式 3D 模型额外缩放（仅 showPossessedBody 开启时生效，建议 0.35~0.55） */
+  /** 第一人称 FPS 模型缩放；第三人称自动使用 rtsModelScale */
   fpsModelScale?: number;
   /** RTS 模式 3D 模型额外缩放 */
   rtsModelScale?: number;
-  /** 模型本地朝向修正（弧度），Quaternius 等常需 Math.PI 翻转 */
+  /**
+   * 模型网格相对逻辑朝向的固定偏移（弧度），显示 yaw = transform.yaw + modelYawOffset。
+   * - 若移动时「背朝前进方向」，改为 0 或 Math.PI（两者相差 180°）
+   * - Quaternius glTF 在正确归一化后通常用 0；仍侧向时可试 Math.PI / 2
+   */
   modelYawOffset?: number;
+  /** 模型脚底相对地表的额外抬升/下沉（米），微调 glTF 是否贴地 */
+  groundOffsetY?: number;
+  /**
+   * 渲染相对逻辑中心的额外 Y 抬升（米），仅影响 mesh/血条，不影响碰撞与射程。
+   * 空中单位常用：逻辑 flightAltitude 偏低便于玩法，视觉再抬高。
+   */
+  visualAltitudeOffset?: number;
   /** RTS 切图宽度 = radius × 该系数（已弃用，保留兼容） */
   rtsBillboardWidthFactor?: number;
   /** RTS 切图高度 = radius × heightScale × 该系数 */

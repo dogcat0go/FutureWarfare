@@ -1,25 +1,21 @@
 import type { ECSWorld } from '../ecs/ECSWorld';
 import { GameModeType } from '../core/types';
-import { FpsViewConfig } from '../core/FpsViewConfig';
-import { enableUnitHierarchy } from '../units/UnitModelLoader';
 import {
-  AbstractMesh,
-  Color3,
-  PBRMaterial,
-  StandardMaterial,
-  type TransformNode,
-} from '@babylonjs/core';
+  fpsDisplayModelScale,
+  fpsShouldShowBody,
+} from '../core/FpsViewConfig';
+import { enableUnitHierarchy } from '../units/UnitModelLoader';
+import { AbstractMesh, type TransformNode } from '@babylonjs/core';
 
 export interface RenderSyncContext {
   mode: GameModeType;
   possessedId: number | null;
-  cameraPosition: { x: number; y: number; z: number };
 }
 
 /**
  * 将 ECS Transform 同步到 Babylon 网格
- * - RTS 外部模型：与胶囊占位相同位置 (transform.position) 与高度
- * - FPS：隐藏全身（默认）
+ * - 朝向：逻辑 yaw + modelYawOffset（不再强制面向相机）
+ * - FPS 被操控单位：可选显示缩小模型
  */
 export class RenderSyncSystem {
   update(world: ECSWorld, ctx: RenderSyncContext): void {
@@ -40,11 +36,19 @@ export class RenderSyncSystem {
       if (!root) continue;
 
       if (renderable.usesExternalModel) {
-        this.syncExternalModel(id, ctx, transform, renderable, unit.selected, alive);
+        this.syncExternalModel(id, ctx, transform, renderable, alive);
       } else {
-        this.syncPlaceholder(root, transform, renderable, unit.selected, alive);
+        this.syncPlaceholder(root, transform, renderable, alive);
       }
     }
+  }
+
+  /** 渲染根节点世界 Y = 逻辑中心 + 模型脚底偏移 + 视觉高度抬升 */
+  private meshWorldY(
+    transform: import('../components/Transform').Transform,
+    renderable: import('../components/Renderable').Renderable,
+  ): number {
+    return transform.position.y + renderable.visualOffsetY + renderable.visualAltitudeOffset;
   }
 
   private syncExternalModel(
@@ -52,7 +56,6 @@ export class RenderSyncSystem {
     ctx: RenderSyncContext,
     transform: import('../components/Transform').Transform,
     renderable: import('../components/Renderable').Renderable,
-    selected: boolean,
     alive: boolean,
   ): void {
     const root = renderable.root!;
@@ -72,18 +75,14 @@ export class RenderSyncSystem {
       return;
     }
 
-    // 与敌方胶囊占位完全一致：中心在 transform.position（站立高度）
-    root.position.set(transform.position.x, transform.position.y, transform.position.z);
+    root.position.set(
+      transform.position.x,
+      this.meshWorldY(transform, renderable),
+      transform.position.z,
+    );
     this.setHierarchyEnabled(root, true);
     enableUnitHierarchy(root);
-
-    root.rotation.y = this.computeFaceCameraYaw(
-      transform.position.x,
-      transform.position.z,
-      ctx.cameraPosition.x,
-      ctx.cameraPosition.z,
-      renderable.modelYawOffset,
-    );
+    root.rotation.y = this.computeModelYaw(transform, renderable);
 
     const s = renderable.rtsModelScale;
     root.scaling.set(
@@ -92,7 +91,6 @@ export class RenderSyncSystem {
       renderable.baseModelScale.z * s,
     );
 
-    this.applySelectionHighlight(root, selected);
     this.setHierarchyAlpha(root, 1);
   }
 
@@ -102,13 +100,18 @@ export class RenderSyncSystem {
     renderable: import('../components/Renderable').Renderable,
     alive: boolean,
   ): void {
-    const showBody = FpsViewConfig.showPossessedBody;
+    const showBody = fpsShouldShowBody();
     this.setHierarchyEnabled(root, showBody && alive);
     if (!showBody || !alive) return;
 
-    root.position.set(transform.position.x, transform.position.y, transform.position.z);
-    root.rotation.y = transform.yaw + renderable.modelYawOffset;
-    const s = renderable.fpsModelScale;
+    root.position.set(
+      transform.position.x,
+      this.meshWorldY(transform, renderable),
+      transform.position.z,
+    );
+    enableUnitHierarchy(root);
+    root.rotation.y = this.computeModelYaw(transform, renderable);
+    const s = fpsDisplayModelScale(renderable.rtsModelScale, renderable.fpsModelScale);
     root.scaling.set(
       renderable.baseModelScale.x * s,
       renderable.baseModelScale.y * s,
@@ -120,27 +123,27 @@ export class RenderSyncSystem {
     root: TransformNode,
     transform: import('../components/Transform').Transform,
     renderable: import('../components/Renderable').Renderable,
-    selected: boolean,
     alive: boolean,
   ): void {
     this.setHierarchyEnabled(root, alive);
-    root.position.set(transform.position.x, transform.position.y, transform.position.z);
+    root.position.set(
+      transform.position.x,
+      this.meshWorldY(transform, renderable),
+      transform.position.z,
+    );
     root.rotationQuaternion = null;
-    root.rotation.y = transform.yaw;
-    this.applySelectionHighlight(root, selected);
+    root.rotation.y = this.computeModelYaw(transform, renderable);
     if (!alive) {
       this.applyDeathState(root);
     }
   }
 
-  private computeFaceCameraYaw(
-    unitX: number,
-    unitZ: number,
-    camX: number,
-    camZ: number,
-    yawOffset: number,
+  /** 模型显示朝向 = 逻辑朝向 + 兵种配置的网格修正 */
+  private computeModelYaw(
+    transform: import('../components/Transform').Transform,
+    renderable: import('../components/Renderable').Renderable,
   ): number {
-    return Math.atan2(camX - unitX, camZ - unitZ) + yawOffset;
+    return transform.yaw + renderable.modelYawOffset;
   }
 
   private applyDeathState(root: TransformNode): void {
@@ -156,28 +159,11 @@ export class RenderSyncSystem {
     }
   }
 
-  private applySelectionHighlight(root: TransformNode, selected: boolean): void {
-    for (const mesh of this.collectMeshes(root)) {
-      if (mesh.material instanceof StandardMaterial) {
-        mesh.material.emissiveColor = selected
-          ? new Color3(0.15, 0.35, 0.55)
-          : Color3.Black();
-      } else if (mesh.material instanceof PBRMaterial && selected) {
-        mesh.material.emissiveColor = new Color3(0.08, 0.2, 0.35);
-        mesh.material.emissiveIntensity = 0.4;
-      } else if (mesh.material instanceof PBRMaterial) {
-        mesh.material.emissiveColor = Color3.Black();
-        mesh.material.emissiveIntensity = 0;
-      }
-    }
-  }
-
   private setHierarchyAlpha(root: TransformNode, alpha: number): void {
     for (const mesh of this.collectMeshes(root)) {
-      if (mesh.material instanceof StandardMaterial) {
-        mesh.material.alpha = alpha;
-      } else if (mesh.material instanceof PBRMaterial) {
-        mesh.material.alpha = alpha;
+      const mat = mesh.material;
+      if (mat && 'alpha' in mat) {
+        mat.alpha = alpha;
       }
     }
   }

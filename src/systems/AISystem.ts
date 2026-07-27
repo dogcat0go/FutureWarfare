@@ -2,6 +2,11 @@ import type { ECSWorld } from '../ecs/ECSWorld';
 import { AIState } from '../components/AI';
 import { Faction } from '../core/types';
 import { GameConfig } from '../core/GameConfig';
+import {
+  canWeaponTargetDomain,
+  getEntityFaction,
+  getTargetDomain,
+} from '../combat/TargetingRules';
 
 /**
  * 简易敌方 AI：感知玩家单位 → 移动接近 → 攻击
@@ -30,13 +35,16 @@ export class AISystem {
       let nearestPlayer: number | null = null;
       let nearestDist = ai.aggroRange;
 
-      const allUnits = world.query('transform', 'unit', 'health');
-      for (const otherId of allUnits) {
+      const allTargets = world.query('transform', 'health');
+      for (const otherId of allTargets) {
         if (otherId === id) continue;
-        const other = world.getComponent(otherId, 'unit')!;
-        if (other.faction !== Faction.Player) continue;
+        const otherFaction = getEntityFaction(world, otherId);
+        if (otherFaction !== Faction.Player) continue;
         const otherHealth = world.getComponent(otherId, 'health')!;
         if (otherHealth.isDead) continue;
+
+        const domain = getTargetDomain(world, otherId);
+        if (!canWeaponTargetDomain(combat.weapon, domain)) continue;
 
         const otherTransform = world.getComponent(otherId, 'transform')!;
         const dx = otherTransform.position.x - transform.position.x;

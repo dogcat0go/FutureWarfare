@@ -20,9 +20,8 @@ export class TerrainProvider {
     return sampleTerrainHeight(wx, wz, this.terrainScale);
   }
 
-  /** 单位站立高度：地表 + 胶囊体半高偏移 */
-  getStandHeight(wx: number, wz: number, unitRadius: number): number {
-    const capsuleHalfHeight = unitRadius * 1.6;
+  /** 单位逻辑中心 Y：地表 + 胶囊半高（transform.position.y 贴地用） */
+  getStandHeight(wx: number, wz: number, capsuleHalfHeight: number): number {
     return this.getSurfaceHeight(wx, wz) + capsuleHalfHeight;
   }
 

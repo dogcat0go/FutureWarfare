@@ -35,7 +35,7 @@ export class FormationPlanner {
     if (alive.length === 1) {
       const id = alive[0];
       const unit = world.getComponent(id, 'unit')!;
-      const y = terrain.getStandHeight(destinationXZ.x, destinationXZ.z, unit.radius);
+      const y = terrain.getStandHeight(destinationXZ.x, destinationXZ.z, unit.capsuleHalfHeight);
       const moveTarget: Vec3 = { x: destinationXZ.x, y, z: destinationXZ.z };
       return [{
         entityId: id,
@@ -47,7 +47,7 @@ export class FormationPlanner {
     let cx = 0;
     let cz = 0;
     let avgYaw = 0;
-    const offsets: { id: EntityId; ox: number; oz: number; radius: number }[] = [];
+    const offsets: { id: EntityId; ox: number; oz: number; capsuleHalfHeight: number }[] = [];
 
     for (const id of alive) {
       const transform = world.getComponent(id, 'transform')!;
@@ -59,7 +59,7 @@ export class FormationPlanner {
         id,
         ox: transform.position.x,
         oz: transform.position.z,
-        radius: unit.radius,
+        capsuleHalfHeight: unit.capsuleHalfHeight,
       });
     }
 
@@ -89,7 +89,7 @@ export class FormationPlanner {
 
     const slots: FormationSlot[] = [];
 
-    for (const { id, ox, oz, radius } of offsets) {
+    for (const { id, ox, oz, capsuleHalfHeight } of offsets) {
       const localX = ox - cx;
       const localZ = oz - cz;
 
@@ -98,7 +98,7 @@ export class FormationPlanner {
 
       const tx = destinationXZ.x + rx;
       const tz = destinationXZ.z + rz;
-      const ty = terrain.getStandHeight(tx, tz, radius);
+      const ty = terrain.getStandHeight(tx, tz, capsuleHalfHeight);
 
       slots.push({
         entityId: id,

@@ -1,11 +1,13 @@
 import {
   Mesh,
-  MeshBuilder,
-  StandardMaterial,
-  Color3,
   VertexData,
   type Scene,
 } from '@babylonjs/core';
+import {
+  DEBUG_GRID_CELL_METERS,
+  ensureDebugAxisOverlay,
+  getDebugGroundMaterial,
+} from '../rendering/DebugGroundGrid';
 import type { ChunkCoord } from './WorldConfig';
 import {
   chunkKey,
@@ -47,6 +49,7 @@ export class ChunkManager {
     config: Partial<WorldConfig> = {},
   ) {
     this.config = { ...DEFAULT_WORLD_CONFIG, ...config };
+    ensureDebugAxisOverlay(this.scene, sampleTerrainHeight(0, 0, this.config.terrainScale));
   }
 
   getConfig(): WorldConfig {
@@ -116,7 +119,7 @@ export class ChunkManager {
         const wy = sampleTerrainHeight(wx, wz, scale);
 
         positions.push(wx, wy, wz);
-        uvs.push(ix / subdivisions, iz / subdivisions);
+        uvs.push(wx / DEBUG_GRID_CELL_METERS, wz / DEBUG_GRID_CELL_METERS);
       }
     }
 
@@ -141,13 +144,7 @@ export class ChunkManager {
     data.uvs = uvs;
     data.applyToMesh(mesh);
 
-    const mat = new StandardMaterial(`chunk_mat_${chunk.key}`, this.scene);
-    const hash = (chunk.coord.cx * 73856093) ^ (chunk.coord.cz * 19349663);
-    const g = 0.28 + ((hash & 0xff) / 255) * 0.08;
-    mat.diffuseColor = new Color3(0.18, g, 0.14);
-    mat.specularColor = new Color3(0.05, 0.05, 0.05);
-    mat.backFaceCulling = false;
-    mesh.material = mat;
+    mesh.material = getDebugGroundMaterial(this.scene);
     mesh.sideOrientation = Mesh.DOUBLESIDE;
     mesh.isPickable = true;
     mesh.receiveShadows = true;

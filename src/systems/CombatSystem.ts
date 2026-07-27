@@ -2,6 +2,7 @@ import type { ECSWorld } from '../ecs/ECSWorld';
 import type { EntityId } from '../core/types';
 import { vec3Distance, normalizeAngle } from '../core/types';
 import { canFire, markFired } from '../components/Combat';
+import { isValidCombatTarget } from '../combat/TargetingRules';
 import type { ProjectileSystem } from './ProjectileSystem';
 
 export interface HitEvent {
@@ -20,7 +21,7 @@ export class CombatSystem {
   constructor(private projectiles: ProjectileSystem) {}
 
   update(world: ECSWorld, dt: number, now: number): void {
-    const entities = world.query('transform', 'combat', 'health', 'unit');
+    const entities = world.query('transform', 'combat', 'health');
 
     for (const id of entities) {
       const health = world.getComponent(id, 'health')!;
@@ -32,6 +33,10 @@ export class CombatSystem {
       const targetId = combat.targetId;
       if (targetId == null) continue;
       if (!world.hasComponent(targetId, 'transform')) continue;
+      if (!isValidCombatTarget(world, id, targetId, combat.weapon)) {
+        combat.targetId = null;
+        continue;
+      }
 
       const attackerTransform = world.getComponent(id, 'transform')!;
       const targetTransform = world.getComponent(targetId, 'transform')!;
@@ -41,7 +46,6 @@ export class CombatSystem {
       const dist = vec3Distance(attackerTransform.position, targetTransform.position);
       if (dist > combat.weapon.range) continue;
 
-      // RTS 锁定目标即可开火，不要求精确转身（CombatOrderSystem 会驱动朝向）
       if (!canFire(combat, now)) continue;
 
       const dx = targetTransform.position.x - attackerTransform.position.x;
@@ -73,20 +77,20 @@ export class CombatSystem {
     let bestTarget: EntityId | null = null;
     let bestDist = combat.weapon.range;
 
-    const entities = world.query('transform', 'health', 'unit');
+    const entities = world.query('transform', 'health');
     for (const id of entities) {
       if (id === attackerId) continue;
-      const unit = world.getComponent(id, 'unit')!;
-      if (unit.faction === attackerUnit.faction) continue;
-      const health = world.getComponent(id, 'health')!;
-      if (health.isDead) continue;
+      if (!isValidCombatTarget(world, attackerId, id, combat.weapon)) continue;
 
+      const unit = world.getComponent(id, 'unit');
+      const building = world.getComponent(id, 'building');
+      const radius = unit?.radius ?? building?.radius ?? 1;
       const targetTransform = world.getComponent(id, 'transform')!;
       const hit = this.rayCapsuleHit(
         attackerTransform.position,
         direction,
         targetTransform.position,
-        unit.radius,
+        radius,
         combat.weapon.range,
       );
       if (hit && hit < bestDist) {

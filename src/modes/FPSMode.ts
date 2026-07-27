@@ -14,7 +14,7 @@ import { FpsViewConfig } from '../core/FpsViewConfig';
 
 const MOUSE_SENSITIVITY = FpsViewConfig.mouseSensitivity;
 const PITCH_LIMIT = FpsViewConfig.pitchLimit;
-const EYE_HEIGHT = FpsViewConfig.eyeHeight;
+const MUZZLE_HEIGHT = FpsViewConfig.muzzleHeight;
 
 export class FPSMode {
   possessedId: EntityId | null = null;
@@ -141,18 +141,12 @@ export class FPSMode {
       };
       const muzzleOrigin = {
         x: transform.position.x,
-        y: transform.position.y + EYE_HEIGHT - 0.1,
+        y: transform.position.y + MUZZLE_HEIGHT,
         z: transform.position.z,
       };
       this.combatSystem.instantHit(this.world, id, dir, now, muzzleOrigin);
     }
 
-    this.sceneManager.syncFPSCamera(
-      this.world,
-      id,
-      EYE_HEIGHT,
-      transform.yaw,
-      this.pitch,
-    );
+    this.sceneManager.syncFPSCamera(this.world, id, transform.yaw, this.pitch);
   }
 }

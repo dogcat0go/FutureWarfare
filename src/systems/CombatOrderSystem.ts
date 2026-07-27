@@ -16,6 +16,7 @@ export class CombatOrderSystem {
       const health = world.getComponent(id, 'health')!;
 
       if (health.isDead || combat.targetId == null) continue;
+      if (world.hasComponent(id, 'building')) continue;
 
       const targetId = combat.targetId;
       if (!world.hasComponent(targetId, 'transform')) {

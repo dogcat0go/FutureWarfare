@@ -20,6 +20,18 @@ export enum ProjectileShape {
   Slug = 'slug',
   /** 能量弹（预留） */
   Plasma = 'plasma',
+  /** 坦克炮弹（球形） */
+  Shell = 'shell',
+  /** 电磁波/闪电 */
+  Lightning = 'lightning',
+}
+
+/** 弹体落点/朝向策略（与 TrajectoryType 独立：轨迹形状 vs 是否追踪） */
+export enum ProjectileDelivery {
+  /** 发射时确定落点或初始弹道，飞行中不跟随目标 */
+  FixedImpact = 'fixed_impact',
+  /** 飞行中持续追踪目标实体（制导弹/无人机预留） */
+  Homing = 'homing',
 }
 
 /** 弹体视觉与运动参数（与武器绑定，可被多兵种复用） */
@@ -27,6 +39,8 @@ export interface ProjectileProfile {
   id: string;
   displayName: string;
   trajectory: TrajectoryType;
+  /** 落点策略：FixedImpact（坦克炮）或 Homing（制导预留） */
+  delivery: ProjectileDelivery;
   shape: ProjectileShape;
   /** 飞行速度 (m/s) */
   speed: number;
@@ -126,6 +140,39 @@ export function sampleTrajectory(
     position,
     arrived: progress >= 1,
     progress,
+  };
+}
+
+/**
+ * Homing 弹体：每帧朝当前目标位置推进（制导弹/无人机预留）
+ */
+export function advanceHoming(
+  profile: ProjectileProfile,
+  current: Vec3,
+  target: Vec3,
+  dt: number,
+): TrajectorySample {
+  const dx = target.x - current.x;
+  const dy = target.y - current.y;
+  const dz = target.z - current.z;
+  const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
+  if (dist < 0.25) {
+    return { position: { ...target }, arrived: true, progress: 1 };
+  }
+
+  const step = Math.min(dist, profile.speed * dt);
+  const inv = step / dist;
+  const position: Vec3 = {
+    x: current.x + dx * inv,
+    y: current.y + dy * inv,
+    z: current.z + dz * inv,
+  };
+
+  return {
+    position,
+    arrived: step >= dist - 0.05,
+    progress: 0,
   };
 }
 
