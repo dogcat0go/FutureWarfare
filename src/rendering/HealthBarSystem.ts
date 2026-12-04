@@ -9,7 +9,6 @@ import {
 } from '@babylonjs/core';
 import type { ECSWorld } from '../ecs/ECSWorld';
 import type { EntityId } from '../core/types';
-import { GameModeType } from '../core/types';
 import type { Health } from '../components/Health';
 import {
   healthBarWorldY,
@@ -26,11 +25,6 @@ const TEX_H = 32;
 const CELL_GAP_PX = 5;
 const LIT_FILL = '#E82E1F';
 const EMPTY_FILL = '#2C2C34';
-
-export interface HealthBarContext {
-  mode: GameModeType;
-  possessedId: number | null;
-}
 
 interface HealthBarMeshes {
   mesh: MeshType;
@@ -66,7 +60,7 @@ export class HealthBarSystem {
 
   constructor(private scene: Scene) {}
 
-  update(world: ECSWorld, ctx: HealthBarContext): void {
+  update(world: ECSWorld): void {
     const active = new Set<EntityId>();
 
     const unitEntities = world.query('transform', 'unit', 'health', 'renderable');
@@ -79,21 +73,11 @@ export class HealthBarSystem {
       active.add(id);
       const transform = world.getComponent(id, 'transform')!;
       const renderable = world.getComponent(id, 'renderable')!;
-      const metrics = measureUnitRenderedMetrics(
-        renderable,
-        transform.position.y,
-        unit,
-        ctx.mode,
-        id,
-        ctx.possessedId,
-      );
+      const metrics = measureUnitRenderedMetrics(renderable, transform.position.y, unit);
       const barY = healthBarWorldY(
         renderable,
         transform.position.y,
         unit,
-        ctx.mode,
-        id,
-        ctx.possessedId,
         BAR_OFFSET_ABOVE_HEAD,
       );
       this.updateBar(

@@ -1,32 +1,29 @@
-import type { EntityId } from '../core/types';
+import type { EntityId } from '@fw/sim';
+import type { Building, Combat, Health, Transform, Unit } from '@fw/sim';
+import type { Renderable } from '../components/Renderable';
 
-/** 组件类型标记 */
-export type ComponentType = string;
-
-/** 所有组件的联合类型在 components/index 中扩展 */
 export interface ComponentMap {
-  transform: import('../components/Transform').Transform;
-  movement: import('../components/Movement').Movement;
-  health: import('../components/Health').Health;
-  combat: import('../components/Combat').Combat;
-  unit: import('../components/Unit').Unit;
-  building: import('../components/Building').Building;
-  controllable: import('../components/Controllable').Controllable;
-  renderable: import('../components/Renderable').Renderable;
-  ai: import('../components/AI').AI;
+  transform: Transform;
+  health: Health;
+  combat: Combat;
+  unit: Unit;
+  building: Building;
+  renderable: Renderable;
 }
 
 export type ComponentName = keyof ComponentMap;
 
-/**
- * 轻量 ECS 世界
- * - 实体仅是一个递增 ID
- * - 组件存于 Map，按类型分桶
- */
+/** 客户端视图世界。实体 ID 与服务器一致，不在本地推进模拟。 */
 export class ECSWorld {
   private nextId = 1;
   private entities = new Set<EntityId>();
   private stores = new Map<ComponentName, Map<EntityId, ComponentMap[ComponentName]>>();
+
+  adoptEntity(id: EntityId): void {
+    if (this.entities.has(id)) return;
+    this.entities.add(id);
+    if (id >= this.nextId) this.nextId = id + 1;
+  }
 
   createEntity(): EntityId {
     const id = this.nextId++;
@@ -34,18 +31,18 @@ export class ECSWorld {
     return id;
   }
 
+  hasEntity(id: EntityId): boolean {
+    return this.entities.has(id);
+  }
+
   destroyEntity(id: EntityId): void {
     if (!this.entities.has(id)) return;
     this.entities.delete(id);
-    for (const store of this.stores.values()) {
-      store.delete(id);
-    }
+    for (const store of this.stores.values()) store.delete(id);
   }
 
   addComponent<K extends ComponentName>(id: EntityId, name: K, data: ComponentMap[K]): void {
-    if (!this.entities.has(id)) {
-      throw new Error(`Entity ${id} does not exist`);
-    }
+    if (!this.entities.has(id)) throw new Error(`Entity ${id} does not exist`);
     let store = this.stores.get(name);
     if (!store) {
       store = new Map();
@@ -66,20 +63,15 @@ export class ECSWorld {
     this.stores.get(name)?.delete(id);
   }
 
-  /** 查询拥有全部指定组件的实体 */
   query(...names: ComponentName[]): EntityId[] {
     if (names.length === 0) return [...this.entities];
-
     const [first, ...rest] = names;
     const firstStore = this.stores.get(first);
     if (!firstStore) return [];
-
     const result: EntityId[] = [];
     for (const id of firstStore.keys()) {
       if (!this.entities.has(id)) continue;
-      if (rest.every((n) => this.stores.get(n)?.has(id))) {
-        result.push(id);
-      }
+      if (rest.every((n) => this.stores.get(n)?.has(id))) result.push(id);
     }
     return result;
   }

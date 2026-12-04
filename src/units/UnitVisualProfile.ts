@@ -20,8 +20,6 @@ export interface UnitVisualProfile {
   modelPath?: string;
   /** 在自动归一化高度上的额外倍率（千兵规模建议 0.8~1.2 微调） */
   modelScale?: number;
-  /** 第一人称 FPS 模型缩放；第三人称自动使用 rtsModelScale */
-  fpsModelScale?: number;
   /** RTS 模式 3D 模型额外缩放 */
   rtsModelScale?: number;
   /**

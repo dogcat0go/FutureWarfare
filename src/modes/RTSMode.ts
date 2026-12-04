@@ -1,7 +1,7 @@
 import { Matrix, type AbstractMesh, type TransformNode } from '@babylonjs/core';
 import type { ECSWorld } from '../ecs/ECSWorld';
 import type { EntityId } from '../core/types';
-import { Faction, GameModeType } from '../core/types';
+import { Faction } from '../core/types';
 import type { InputManager, SelectionManager } from '../input/InputManager';
 import type { SceneManager } from '../rendering/SceneManager';
 import type { TerrainProvider } from '../world/TerrainProvider';
@@ -14,7 +14,7 @@ import {
   screenRectsOverlap,
 } from '../utils/screenProjection';
 import type { GameToast } from '../ui/GameToast';
-import { getEntityFaction, canWeaponTargetDomain, getTargetDomain } from '../combat/TargetingRules';
+import { canWeaponTargetDomain } from '@fw/sim';
 
 export type FormationMoveResult =
   | { ok: true; unitCount: number }
@@ -27,9 +27,13 @@ export type AttackOrderResult =
 const DRAG_THRESHOLD_PX = 5;
 
 /**
- * 战略模式：框选、点选、编队选择与移动
+ * 战略模式：框选、点选、编队移动与攻击。指令发给服务器，不改模拟状态。
  */
 export class RTSMode {
+  localFaction = Faction.Player;
+  onMove: ((slots: { id: number; x: number; z: number }[], x: number, z: number) => void) | null = null;
+  onAttack: ((ids: number[], targetId: number) => void) | null = null;
+
   private dragStart: { clientX: number; clientY: number } | null = null;
   private isDragging = false;
   private activePointerId: number | null = null;
@@ -54,7 +58,7 @@ export class RTSMode {
     for (const id of entities) {
       const unit = this.world.getComponent(id, 'unit')!;
       const health = this.world.getComponent(id, 'health');
-      if (unit.faction === Faction.Player && !health?.isDead) {
+      if (unit.faction === this.localFaction && !health?.isDead) {
         this.selectEntity(id);
       }
     }
@@ -64,7 +68,7 @@ export class RTSMode {
     if (!additive) this.clearSelection();
     for (const id of ids) {
       const unit = this.world.getComponent(id, 'unit');
-      if (unit?.faction === Faction.Player) {
+      if (unit?.faction === this.localFaction) {
         this.selectEntity(id);
       }
     }
@@ -87,7 +91,6 @@ export class RTSMode {
     const canvas = this.getCanvas();
 
     canvas.addEventListener('pointerdown', (e) => {
-      if (this.sceneManager.getActiveMode() !== GameModeType.RTS) return;
       if (e.button !== 0) return;
 
       this.activePointerId = e.pointerId;
@@ -99,7 +102,6 @@ export class RTSMode {
 
     canvas.addEventListener('pointermove', (e) => {
       if (this.activePointerId !== e.pointerId || !this.dragStart) return;
-      if (this.sceneManager.getActiveMode() !== GameModeType.RTS) return;
 
       const dx = Math.abs(e.clientX - this.dragStart.clientX);
       const dy = Math.abs(e.clientY - this.dragStart.clientY);
@@ -122,10 +124,6 @@ export class RTSMode {
 
     const finishPointer = (e: PointerEvent): void => {
       if (this.activePointerId !== e.pointerId) return;
-      if (this.sceneManager.getActiveMode() !== GameModeType.RTS) {
-        this.resetDragState(canvas);
-        return;
-      }
 
       if (this.dragStart) {
         const additive = e.shiftKey;
@@ -147,7 +145,6 @@ export class RTSMode {
 
     canvas.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      if (this.sceneManager.getActiveMode() !== GameModeType.RTS) return;
       const pick = this.toPick(e.clientX, e.clientY);
       const enemyId = this.pickEnemyTarget(pick.x, pick.y);
       if (enemyId != null) {
@@ -219,7 +216,7 @@ export class RTSMode {
 
     for (const id of entities) {
       const unit = this.world.getComponent(id, 'unit')!;
-      if (unit.faction !== Faction.Player) continue;
+      if (unit.faction !== this.localFaction) continue;
       const health = this.world.getComponent(id, 'health');
       if (health?.isDead) continue;
 
@@ -257,12 +254,6 @@ export class RTSMode {
   }
 
   issueFormationMoveCommand(pickX: number, pickY: number): FormationMoveResult {
-    if (this.sceneManager.getActiveMode() !== GameModeType.RTS) {
-      const reason = '当前为战术模式，请先 Ctrl+Alt+Space 退出 FPS';
-      this.toast.error(reason);
-      return { ok: false, reason };
-    }
-
     const selected = this.selection.getAll();
     if (selected.length === 0) {
       const reason = '未选中编队：请左键框选或点击己方单位';
@@ -301,42 +292,23 @@ export class RTSMode {
       return { ok: false, reason };
     }
 
-    let assigned = 0;
-    for (const slot of slots) {
-      const movement = this.world.getComponent(slot.entityId, 'movement');
-      if (!movement) continue;
-      movement.moveTarget = { ...slot.moveTarget };
-      movement.faceTarget = { ...slot.faceTarget };
-      movement.velocity = { x: 0, y: 0, z: 0 };
-      const combat = this.world.getComponent(slot.entityId, 'combat');
-      if (combat) combat.targetId = null;
-      assigned++;
-    }
-
-    if (assigned === 0) {
-      const reason = '单位缺少移动组件，无法执行编队移动';
-      this.toast.error(reason);
-      return { ok: false, reason };
-    }
-
-    this.toast.success(`编队移动：${assigned} 个单位前往目标`);
-    return { ok: true, unitCount: assigned };
+    this.onMove?.(
+      slots.map((slot) => ({ id: slot.entityId, x: slot.moveTarget.x, z: slot.moveTarget.z })),
+      pick.x,
+      pick.z,
+    );
+    this.toast.success(`编队移动：${slots.length} 个单位前往目标`);
+    return { ok: true, unitCount: slots.length };
   }
 
   issueAttackCommand(targetId: EntityId): AttackOrderResult {
-    if (this.sceneManager.getActiveMode() !== GameModeType.RTS) {
-      const reason = '当前为战术模式，请先 Ctrl+Alt+Space 退出 FPS';
-      this.toast.error(reason);
-      return { ok: false, reason };
-    }
-
     const targetUnit = this.world.getComponent(targetId, 'unit');
     const targetBuilding = this.world.getComponent(targetId, 'building');
     const targetHealth = this.world.getComponent(targetId, 'health');
-    const targetFaction = getEntityFaction(this.world, targetId);
+    const targetFaction = this.factionOf(targetId);
     const targetName = targetUnit?.displayName ?? targetBuilding?.displayName ?? '目标';
 
-    if (targetFaction !== Faction.Enemy) {
+    if (!targetFaction || targetFaction === this.localFaction) {
       const reason = '只能攻击敌方目标';
       this.toast.error(reason);
       return { ok: false, reason };
@@ -357,7 +329,7 @@ export class RTSMode {
     const alive = selected.filter((id) => {
       const health = this.world.getComponent(id, 'health');
       const unit = this.world.getComponent(id, 'unit');
-      return health && !health.isDead && unit?.faction === Faction.Player;
+      return health && !health.isDead && unit?.faction === this.localFaction;
     });
     if (alive.length === 0) {
       const reason = '选中的单位均已阵亡，无法攻击';
@@ -366,15 +338,13 @@ export class RTSMode {
     }
 
     let assigned = 0;
-    const targetDomain = getTargetDomain(this.world, targetId);
+    const targetDomain = this.world.getComponent(targetId, 'unit')?.targetDomain ?? 'ground';
+    const accepted: EntityId[] = [];
     for (const id of alive) {
       const combat = this.world.getComponent(id, 'combat');
-      const movement = this.world.getComponent(id, 'movement');
-      if (!combat || !movement) continue;
+      if (!combat) continue;
       if (!canWeaponTargetDomain(combat.weapon, targetDomain)) continue;
-      combat.targetId = targetId;
-      movement.moveTarget = null;
-      movement.faceTarget = null;
+      accepted.push(id);
       assigned++;
     }
 
@@ -384,10 +354,17 @@ export class RTSMode {
       return { ok: false, reason };
     }
 
+    this.onAttack?.(accepted, targetId);
     this.toast.success(
       `${assigned} 个单位正在攻击 ${targetName}（${targetHealth.current}/${targetHealth.max} HP）`,
     );
     return { ok: true, unitCount: assigned, targetName };
+  }
+
+  private factionOf(id: EntityId): Faction | null {
+    return this.world.getComponent(id, 'unit')?.faction
+      ?? this.world.getComponent(id, 'building')?.faction
+      ?? null;
   }
 
   private pickEnemyTarget(pickX: number, pickY: number): EntityId | null {
@@ -403,9 +380,9 @@ export class RTSMode {
   private isEnemyTargetMesh(mesh: AbstractMesh): boolean {
     const entityId = this.meshToEntity(mesh);
     if (entityId == null) return false;
-    const faction = getEntityFaction(this.world, entityId);
+    const faction = this.factionOf(entityId);
     const health = this.world.getComponent(entityId, 'health');
-    return faction === Faction.Enemy && !health?.isDead;
+    return faction != null && faction !== this.localFaction && faction !== Faction.Neutral && !health?.isDead;
   }
 
   private pickTerrain(pickX: number, pickY: number): { x: number; z: number } | null {
@@ -465,7 +442,7 @@ export class RTSMode {
     const entityId = this.meshToEntity(mesh);
     if (entityId == null) return false;
     const unit = this.world.getComponent(entityId, 'unit');
-    return unit?.faction === Faction.Player;
+    return unit?.faction === this.localFaction;
   }
 
   private meshToEntity(mesh: AbstractMesh): EntityId | null {

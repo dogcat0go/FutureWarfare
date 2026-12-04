@@ -6,47 +6,27 @@ import {
   type AbstractMesh,
 } from '@babylonjs/core';
 import { ECSWorld } from '../ecs/ECSWorld';
-import { createTransform } from '../components/Transform';
-import { createHealth } from '../components/Health';
-import { createCombat } from '../components/Combat';
-import { createBuilding, type BuildingType } from '../components/Building';
 import { createRenderable } from '../components/Renderable';
 import type { EntityId } from '../core/types';
 import { Faction } from '../core/types';
-import type { TerrainProvider } from '../world/TerrainProvider';
-import type { WeaponSpec } from '../components/Combat';
+import type { BuildingType } from '../components/Building';
 import { BUILDING_DEFINITIONS } from './BuildingDefinition';
 
 export class BuildingFactory {
   constructor(
     private world: ECSWorld,
     private scene: Scene,
-    private terrain: TerrainProvider,
   ) {}
 
-  spawn(type: BuildingType, faction: Faction, x: number, z: number): EntityId {
+  ensureVisual(id: EntityId, type: BuildingType, faction: Faction): void {
+    if (this.world.hasComponent(id, 'renderable')) return;
+    const transform = this.world.getComponent(id, 'transform');
+    if (!transform) return;
     const def = BUILDING_DEFINITIONS[type];
-    const id = this.world.createEntity();
-    const y = this.terrain.getSurfaceHeight(x, z) + def.height * 0.5;
     const mesh = this.createMesh(`${type}_${id}`, def.width, def.height, def.depth, faction, def.color);
-    mesh.position.set(x, y, z);
-
-    const renderable = createRenderable(mesh);
-    this.world.addComponent(id, 'transform', createTransform(x, y, z, 0));
-    this.world.addComponent(id, 'health', createHealth(def.health, def.armor));
-    this.world.addComponent(
-      id,
-      'building',
-      createBuilding(type, faction, def.displayName, def.radius),
-    );
-    this.world.addComponent(id, 'renderable', renderable);
-
-    if (def.weapon) {
-      this.world.addComponent(id, 'combat', createCombat({ ...def.weapon }));
-    }
-
+    mesh.position.set(transform.position.x, transform.position.y, transform.position.z);
     mesh.metadata = { entityId: id };
-    return id;
+    this.world.addComponent(id, 'renderable', createRenderable(mesh));
   }
 
   private createMesh(
