@@ -39,6 +39,12 @@ docker run --rm -p 2567:2567 -e TICK_HZ=20 future-warfare-server
 npm run bench
 ```
 
+服务器已经在跑时，可以用两个无头客户端再开一间房间，检查移动和生产是否出现在对方快照里。不会进入你正在玩的那一局。
+
+```bash
+npm run verify
+```
+
 ## 操作
 
 | 操作 | 功能 |
