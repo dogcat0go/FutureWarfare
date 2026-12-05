@@ -1,7 +1,5 @@
 import type { Unit, UnitCategory } from '../components/Unit';
 import type { Renderable } from '../components/Renderable';
-import { GameModeType } from '../core/types';
-import { fpsDisplayModelScale } from '../core/FpsViewConfig';
 import { measureWorldExtents } from '../units/UnitModelLoader';
 
 /** 选中环外半径 = visualFootprintRadius × 此系数（相对外观再外扩一圈） */
@@ -75,16 +73,8 @@ export function unitFeetWorldY(
 }
 
 /** 当前模式下 glTF 相对配置高度的显示缩放 */
-export function unitDisplayModelScale(
-  renderable: Renderable | undefined,
-  mode: GameModeType,
-  entityId: number,
-  possessedId: number | null,
-): number {
+export function unitDisplayModelScale(renderable: Renderable | undefined): number {
   if (!renderable?.usesExternalModel) return 1;
-  if (mode === GameModeType.FPS && entityId === possessedId) {
-    return fpsDisplayModelScale(renderable.rtsModelScale, renderable.fpsModelScale);
-  }
   return renderable.rtsModelScale;
 }
 
@@ -93,9 +83,6 @@ export function measureUnitRenderedMetrics(
   renderable: Renderable,
   centerY: number,
   unit: Unit,
-  mode: GameModeType,
-  entityId: number,
-  possessedId: number | null,
 ): UnitRenderedMetrics {
   const feetY = unitFeetWorldY(centerY, unit, renderable);
 
@@ -109,7 +96,7 @@ export function measureUnitRenderedMetrics(
     }
   }
 
-  const scale = unitDisplayModelScale(renderable, mode, entityId, possessedId);
+  const scale = unitDisplayModelScale(renderable);
   const displayHeight = unit.capsuleHalfHeight * 2 * scale;
   return {
     topWorldY: feetY + displayHeight,
@@ -124,18 +111,8 @@ export function healthBarWorldY(
   renderable: Renderable,
   centerY: number,
   unit: Unit,
-  mode: GameModeType,
-  entityId: number,
-  possessedId: number | null,
   offsetAboveHead: number,
 ): number {
-  const metrics = measureUnitRenderedMetrics(
-    renderable,
-    centerY,
-    unit,
-    mode,
-    entityId,
-    possessedId,
-  );
+  const metrics = measureUnitRenderedMetrics(renderable, centerY, unit);
   return metrics.topWorldY + offsetAboveHead;
 }

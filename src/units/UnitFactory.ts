@@ -6,19 +6,8 @@ import {
   type AbstractMesh,
 } from '@babylonjs/core';
 import { ECSWorld } from '../ecs/ECSWorld';
-import { createTransform } from '../components/Transform';
-import {
-  movementFromProfile,
-  getUnitDefinition,
-  unitCapsuleHalfHeight,
-  explosionRadiusFromFootprint,
-} from './UnitDefinition';
-import { createHealth } from '../components/Health';
-import { createCombat } from '../components/Combat';
-import { createUnit } from '../components/Unit';
-import { createControllable } from '../components/Controllable';
+import { getUnitDefinition } from './UnitDefinition';
 import { createRenderable } from '../components/Renderable';
-import { createAI } from '../components/AI';
 import type { UnitVisualProfile } from './UnitVisualProfile';
 import {
   instantiateUnitModel,
@@ -43,69 +32,42 @@ export class UnitFactory {
     return preloadUnitModels(this.scene, paths);
   }
 
-  async spawn(
-    definitionId: string,
-    faction: Faction,
-    x: number,
-    z: number,
-    yaw = 0,
-  ): Promise<EntityId> {
-    const def = getUnitDefinition(definitionId);
-    const id = this.world.createEntity();
+  private pending = new Set<EntityId>();
 
-    const capsuleHalfHeight = unitCapsuleHalfHeight(def.radius, def.visual.heightScale);
-    const y = def.targetDomain === 'air'
-      ? this.terrain.getSurfaceHeight(x, z) + def.flightAltitude
-      : this.terrain.getStandHeight(x, z, capsuleHalfHeight);
+  /** 为服务器实体挂上网格。逻辑组件由视图层写入。 */
+  async ensureVisual(id: EntityId, definitionId: string): Promise<void> {
+    if (this.pending.has(id) || this.world.hasComponent(id, 'renderable')) return;
+    const transform = this.world.getComponent(id, 'transform');
+    const unit = this.world.getComponent(id, 'unit');
+    if (!transform || !unit) return;
+
+    this.pending.add(id);
+    const def = getUnitDefinition(definitionId);
     const placeholder = this.createPlaceholderMesh(def.id, def.visual, def.radius);
-    placeholder.position.set(x, y, z);
+    placeholder.position.set(transform.position.x, transform.position.y, transform.position.z);
+    placeholder.metadata = { entityId: id };
 
     const renderable = createRenderable(placeholder);
     renderable.visualAltitudeOffset = def.visual.visualAltitudeOffset ?? 0;
-    const hasModelPath = Boolean(def.visual.modelPath);
-
-    this.world.addComponent(id, 'transform', createTransform(x, y, z, yaw));
-    this.world.addComponent(id, 'movement', movementFromProfile(def.movement));
-    this.world.addComponent(id, 'health', createHealth(def.health, def.armor));
-    const weapon = { ...def.weapon };
-    if (weapon.explosionRadius != null && weapon.explosionRadius > 0) {
-      weapon.explosionRadius = explosionRadiusFromFootprint(def.radius);
+    if (!this.world.hasEntity(id)) {
+      placeholder.dispose(false, true);
+      this.pending.delete(id);
+      return;
     }
-    this.world.addComponent(id, 'combat', createCombat(weapon));
-    this.world.addComponent(
-      id,
-      'unit',
-      createUnit(
-        def.id,
-        def.displayName,
-        faction,
-        def.radius,
-        def.mass,
-        capsuleHalfHeight,
-        def.category,
-        def.targetDomain,
-        def.flightAltitude,
-      ),
-    );
-    this.world.addComponent(id, 'controllable', createControllable());
     this.world.addComponent(id, 'renderable', renderable);
-    this.world.addComponent(id, 'ai', createAI(def.aggroRange));
 
-    if (hasModelPath) {
+    if (def.visual.modelPath) {
       const attached = await this.attachExternalModel(
         id,
         def.id,
         def.visual,
         def.radius,
-        capsuleHalfHeight,
+        unit.capsuleHalfHeight,
         placeholder,
       );
-      if (!attached) {
-        this.makePlaceholderVisible(placeholder);
-      }
+      if (!attached && this.world.hasEntity(id)) this.makePlaceholderVisible(placeholder);
     }
-
-    return id;
+    this.pending.delete(id);
   }
 
   private async attachExternalModel(
@@ -151,7 +113,6 @@ export class UnitFactory {
         y: root.scaling.y,
         z: root.scaling.z,
       };
-      renderable.fpsModelScale = visual.fpsModelScale ?? 0.55;
       renderable.rtsModelScale = visual.rtsModelScale ?? 1;
       renderable.modelYawOffset = visual.modelYawOffset ?? 0;
       renderable.modelFootOffsetY = 0;

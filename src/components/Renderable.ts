@@ -13,8 +13,6 @@ export interface Renderable {
   usesExternalModel: boolean;
   /** 归一化后的 3D 模型基础缩放 */
   baseModelScale: { x: number; y: number; z: number };
-  /** FPS 模式缩放系数 */
-  fpsModelScale: number;
   /** RTS 模式缩放系数 */
   rtsModelScale: number;
   /** 模型网格相对逻辑 yaw 的固定偏移（弧度） */
@@ -34,7 +32,6 @@ export function createRenderable(root: TransformNode | null = null): Renderable 
     visualOffsetY: 0,
     usesExternalModel: false,
     baseModelScale: { x: 1, y: 1, z: 1 },
-    fpsModelScale: 0.55,
     rtsModelScale: 1,
     modelYawOffset: 0,
     modelFootOffsetY: 0,

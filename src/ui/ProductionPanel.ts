@@ -1,4 +1,4 @@
-import { PRODUCTION_COSTS } from '../game/GameSession';
+import { PRODUCTION_COSTS } from '@fw/sim';
 
 export type ProductionKind = 'tank' | 'infantry' | 'aircraft';
 

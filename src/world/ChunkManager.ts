@@ -9,6 +9,7 @@ import {
   getDebugGroundMaterial,
 } from '../rendering/DebugGroundGrid';
 import type { ChunkCoord } from './WorldConfig';
+import { sampleTerrainHeight } from '@fw/sim';
 import {
   chunkKey,
   chunkToWorldOrigin,
@@ -16,6 +17,8 @@ import {
   worldToChunk,
   type WorldConfig,
 } from './WorldConfig';
+
+export { sampleTerrainHeight };
 
 /** 单个地图区块 */
 export class Chunk {
@@ -28,16 +31,6 @@ export class Chunk {
     this.coord = { cx, cz };
     this.key = chunkKey(cx, cz);
   }
-}
-
-/**
- * 简易地形高度函数（可替换为噪声/高度图）
- * 返回地表 Y 高度
- */
-export function sampleTerrainHeight(x: number, z: number, scale: number): number {
-  const n1 = Math.sin(x * scale) * Math.cos(z * scale * 0.9) * 2;
-  const n2 = Math.sin(x * scale * 2.3 + 1.5) * Math.sin(z * scale * 1.7) * 0.8;
-  return n1 + n2;
 }
 
 export class ChunkManager {
