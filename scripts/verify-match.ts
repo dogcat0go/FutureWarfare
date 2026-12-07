@@ -5,7 +5,7 @@
  *   WS_URL=ws://127.0.0.1:2567 npm run verify
  */
 import WebSocket, { type RawData } from 'ws';
-import { decodePacket, type ServerMessage, type Snapshot } from '@fw/sim';
+import { SnapshotBuffer, type ServerMessage, type Snapshot } from '@fw/sim';
 
 const url = process.env.WS_URL ?? 'ws://127.0.0.1:2567';
 
@@ -21,7 +21,7 @@ function sleep(ms: number): Promise<void> {
 class Client {
   ws: WebSocket;
   snap: Snapshot | null = null;
-  baseline: Snapshot | null = null;
+  private buffer = new SnapshotBuffer();
   welcome: Extract<ServerMessage, { t: 'welcome' }> | null = null;
   last: ServerMessage | null = null;
 
@@ -37,22 +37,21 @@ class Client {
         : data instanceof ArrayBuffer
           ? new Uint8Array(data)
           : new Uint8Array(Buffer.concat(data));
-      const decoded = decodePacket(bytes, this.baseline);
-      if (!decoded) {
-        this.baseline = null;
+      const result = this.buffer.apply(bytes);
+      if (result.status === 'missing-base') {
         this.ws.send(JSON.stringify({ t: 'baseline', tick: -1 }));
         return;
       }
-      this.baseline = decoded.snapshot;
-      this.snap = decoded.snapshot;
-      this.ws.send(JSON.stringify({ t: 'baseline', tick: decoded.snapshot.tick }));
+      if (result.status !== 'applied') return;
+      this.snap = result.snapshot;
+      this.ws.send(JSON.stringify({ t: 'baseline', tick: result.snapshot.tick }));
       return;
     }
     const message = JSON.parse(data.toString()) as ServerMessage;
     this.last = message;
     if (message.t === 'welcome') {
       this.welcome = message;
-      this.baseline = message.snapshot;
+      this.buffer.reset(message.snapshot);
       this.snap = message.snapshot;
       this.ws.send(JSON.stringify({ t: 'baseline', tick: message.snapshot.tick }));
     }

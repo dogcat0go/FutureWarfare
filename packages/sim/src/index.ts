@@ -111,8 +111,10 @@ export { planFormation } from './formation';
 export type { FormBody, FormSlot } from './formation';
 export { CommandLog } from './commandLog';
 export type { LoggedCommand } from './commandLog';
-export { decodePacket, encodeDelta, encodeKeyframe } from './codec';
+export { decodePacket, encodeDelta, encodeKeyframe, peekPacket } from './codec';
 export type { DecodedPacket } from './codec';
+export { SnapshotBuffer } from './snapshotBuffer';
+export type { PacketStatus } from './snapshotBuffer';
 export { parseCommand, readClientTick, readSeq } from './protocol';
 export type {
   ClientCommand,

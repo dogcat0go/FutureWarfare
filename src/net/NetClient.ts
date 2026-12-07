@@ -1,4 +1,4 @@
-import { decodePacket, type ClientCommand, type ServerMessage, type Snapshot } from '@fw/sim';
+import { SnapshotBuffer, type ClientCommand, type ServerMessage, type Snapshot } from '@fw/sim';
 
 const STORAGE_KEY = 'fw-reconnect';
 
@@ -42,7 +42,7 @@ export class NetClient {
   private droppedAt = 0;
   private allowReconnect = false;
   private manualClose = false;
-  private baseline: Snapshot | null = null;
+  private buffer = new SnapshotBuffer();
   private ackedTick = -1;
   private outbox: Outbound[] = [];
   private tickHz = 20;
@@ -129,18 +129,16 @@ export class NetClient {
   }
 
   private onBinary(buf: Uint8Array): void {
-    const decoded = decodePacket(buf, this.baseline);
-    if (!decoded) {
-      this.baseline = null;
-      this.ackedTick = -1;
+    const result = this.buffer.apply(buf);
+    if (result.status === 'missing-base') {
       this.send({ t: 'baseline', tick: -1 });
       return;
     }
-    this.baseline = decoded.snapshot;
-    this.noteTick(decoded.snapshot);
-    this.onSnapshot?.(decoded.snapshot);
-    if (decoded.snapshot.tick !== this.ackedTick) {
-      this.ackedTick = decoded.snapshot.tick;
+    if (result.status !== 'applied') return;
+    this.noteTick(result.snapshot);
+    this.onSnapshot?.(result.snapshot);
+    if (result.snapshot.tick !== this.ackedTick) {
+      this.ackedTick = result.snapshot.tick;
       this.send({ t: 'baseline', tick: this.ackedTick });
     }
   }
@@ -160,7 +158,7 @@ export class NetClient {
       this.allowReconnect = true;
       this.droppedAt = 0;
       this.pending = { roomCode: message.roomId, token: message.token };
-      this.baseline = message.snapshot;
+      this.buffer.reset(message.snapshot);
       this.ackedTick = message.snapshot.tick;
       this.noteTick(message.snapshot);
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify({

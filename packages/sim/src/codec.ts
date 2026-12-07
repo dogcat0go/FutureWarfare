@@ -291,10 +291,22 @@ export function encodeDelta(base: Snapshot, next: Snapshot): Uint8Array {
   for (const item of changed) writeEntity(w, item.ent, item.mask);
   w.u16(removed.length);
   for (const id of removed) w.u32(id);
-  writeShots(w, next.projectiles);
-  const fresh = next.events.filter((event) => event.spawnTick > base.tick);
-  writeShots(w, fresh);
+  const fresh = new Map<number, ProjectileSpawn>();
+  for (const shot of [...next.projectiles, ...next.events]) {
+    if (shot.spawnTick > base.tick) fresh.set(shot.id, shot);
+  }
+  writeShots(w, []);
+  writeShots(w, [...fresh.values()]);
   return w.bytes();
+}
+
+export function peekPacket(buf: Uint8Array): { keyframe: boolean; tick: number; baseTick: number } | null {
+  if (buf.length < 5) return null;
+  const tick = (buf[1] | (buf[2] << 8) | (buf[3] << 16) | (buf[4] << 24)) >>> 0;
+  if (buf[0] === KEYFRAME) return { keyframe: true, tick, baseTick: tick };
+  if (buf[0] !== DELTA || buf.length < 9) return null;
+  const baseTick = (buf[5] | (buf[6] << 8) | (buf[7] << 16) | (buf[8] << 24)) >>> 0;
+  return { keyframe: false, tick, baseTick };
 }
 
 function writeShots(w: Writer, shots: ProjectileSpawn[]): void {

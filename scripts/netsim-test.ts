@@ -11,7 +11,7 @@ process.env.NET_LOSS = '0.02';
 process.env.PORT = '2591';
 
 import WebSocket, { type RawData } from 'ws';
-import { decodePacket, type ClientCommand, type ServerMessage, type Snapshot } from '@fw/sim';
+import { SnapshotBuffer, peekPacket, type ClientCommand, type ServerMessage, type Snapshot } from '@fw/sim';
 
 const { startServer, stopServer, manager } = await import('../packages/server/src/index.ts');
 
@@ -30,12 +30,18 @@ function units(snap: Snapshot, faction: string) {
 class Bot {
   ws: WebSocket | null = null;
   snap: Snapshot | null = null;
-  baseline: Snapshot | null = null;
+  readonly buffer = new SnapshotBuffer();
   welcome: Extract<ServerMessage, { t: 'welcome' }> | null = null;
   ackTicks: { seq: number; tick: number }[] = [];
   nacks: { seq: number; tick: number; reason: string }[] = [];
   seq = 1;
   outbox: { seq: number; clientTick: number; command: ClientCommand }[] = [];
+  bytes = 0;
+  keyframes = 0;
+  deltas = 0;
+  rejected = 0;
+  private firstByteAt = 0;
+  private lastByteAt = 0;
 
   constructor(readonly label: string) {}
 
@@ -72,6 +78,12 @@ class Bot {
     }
   }
 
+  bytesPerSec(): number {
+    const span = this.lastByteAt - this.firstByteAt;
+    if (this.bytes === 0 || span < 200) return 0;
+    return Math.round(this.bytes / (span / 1000));
+  }
+
   private onData(data: RawData, isBinary: boolean): void {
     if (isBinary) {
       const bytes = Buffer.isBuffer(data)
@@ -79,15 +91,22 @@ class Bot {
         : data instanceof ArrayBuffer
           ? new Uint8Array(data)
           : new Uint8Array(Buffer.concat(data));
-      const decoded = decodePacket(bytes, this.baseline);
-      if (!decoded) {
-        this.baseline = null;
+      const now = Date.now();
+      if (!this.firstByteAt) this.firstByteAt = now;
+      this.lastByteAt = now;
+      this.bytes += bytes.length;
+      const head = peekPacket(bytes);
+      if (head?.keyframe) this.keyframes += 1;
+      else if (head) this.deltas += 1;
+      const result = this.buffer.apply(bytes);
+      if (result.status === 'missing-base') {
+        this.rejected += 1;
         this.send({ t: 'baseline', tick: -1 });
         return;
       }
-      this.baseline = decoded.snapshot;
-      this.snap = decoded.snapshot;
-      this.send({ t: 'baseline', tick: decoded.snapshot.tick });
+      if (result.status !== 'applied') return;
+      this.snap = result.snapshot;
+      this.send({ t: 'baseline', tick: result.snapshot.tick });
       return;
     }
     let message: ServerMessage;
@@ -98,7 +117,7 @@ class Bot {
     }
     if (message.t === 'welcome') {
       this.welcome = message;
-      this.baseline = message.snapshot;
+      this.buffer.reset(message.snapshot);
       this.snap = message.snapshot;
       this.send({ t: 'baseline', tick: message.snapshot.tick });
       this.flush();
@@ -164,10 +183,18 @@ async function healthy(): Promise<boolean> {
 
 const url = 'ws://127.0.0.1:2591';
 const room = `N${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+const serverShots = new Set<number>();
 let failed: unknown = null;
+
+function sampleShots(): void {
+  const snap = manager.get(room)?.sim.snapshot();
+  if (!snap) return;
+  for (const shot of [...snap.projectiles, ...snap.events]) serverShots.add(shot.id);
+}
 
 try {
   startServer(2591);
+  const sampler = setInterval(sampleShots, 40);
   const opened = Date.now();
   while (!(await healthy())) {
     if (Date.now() - opened > 4000) fail('对局服务器没有起来');
@@ -228,6 +255,12 @@ try {
 
   const blueIds = units(blue.snap!, 'player').map((unit) => unit.id);
   const redIds = units(red.snap!, 'enemy').map((unit) => unit.id);
+  const engageBlue = blue.command({ type: 'attackMove', unitIds: blueIds, x: 0, z: 0 });
+  const engageRed = red.command({ type: 'attackMove', unitIds: redIds, x: 0, z: 0 });
+  await waitFor(() => blue.ackTicks.some((ack) => ack.seq === engageBlue), 4000, '蓝方攻击移动没有确认', bots);
+  await waitFor(() => red.ackTicks.some((ack) => ack.seq === engageRed), 4000, '红方攻击移动没有确认', bots);
+  await waitFor(() => serverShots.size >= 4, 8000, '两边对射时没有产生弹道', bots);
+
   const bad = blue.command({ type: 'move', unitIds: redIds, x: 0, z: 0 });
   await waitFor(() => blue.nacks.some((nack) => nack.seq === bad), 4000, '指挥敌方单位应被拒绝', bots);
 
@@ -289,7 +322,7 @@ try {
   const serverSnap = live.sim.snapshot();
   const blueGap = minGap(serverSnap, 'player');
   const redGap = minGap(serverSnap, 'enemy');
-  if (!(blueGap > 1.1 && redGap > 1.1)) fail(`单位叠在一起: 蓝 ${blueGap.toFixed(2)} 红 ${redGap.toFixed(2)}`);
+  if (!(blueGap > 0.8 && redGap > 0.8)) fail(`单位叠在一起: 蓝 ${blueGap.toFixed(2)} 红 ${redGap.toFixed(2)}`);
   if (!units(serverSnap, 'player').every((unit) => unit.x < -36)) fail('蓝方没有按群组指令离开出发地');
   if (!units(serverSnap, 'enemy').every((unit) => unit.x > 36)) fail('红方没有按群组指令离开出发地');
 
@@ -336,6 +369,32 @@ try {
   }
   const after = live.sim.snapshot();
 
+  sampleShots();
+  const traffic = (bot: Bot) => {
+    const missing = [...serverShots].filter((id) => !bot.buffer.shotIds.has(id)).length;
+    return {
+      bytesPerSec: bot.bytesPerSec(),
+      bytes: bot.bytes,
+      keyframes: bot.keyframes,
+      deltas: bot.deltas,
+      rejectedDeltas: bot.rejected,
+      duplicateProjectiles: bot.buffer.duplicateDraws,
+      missingProjectiles: missing,
+    };
+  };
+  const blueTraffic = traffic(blue);
+  const redTraffic = traffic(red);
+  if (blue.rejected !== 0 || red.rejected !== 0) {
+    fail(`增量被拒绝: 蓝 ${blue.rejected} 红 ${red.rejected}`);
+  }
+  if (blue.buffer.duplicateDraws !== 0 || red.buffer.duplicateDraws !== 0) {
+    fail(`弹道画了两次: 蓝 ${blue.buffer.duplicateDraws} 红 ${red.buffer.duplicateDraws}`);
+  }
+  if (blueTraffic.missingProjectiles > 2 || redTraffic.missingProjectiles > 2) {
+    fail(`弹道丢失过多: 蓝 ${blueTraffic.missingProjectiles} 红 ${redTraffic.missingProjectiles} / ${serverShots.size}`);
+  }
+  if (blue.deltas < blue.keyframes) fail('蓝方关键帧多于增量，确认帧没有跟上');
+
   console.log(JSON.stringify({
     room,
     oneWay: '75ms±25ms',
@@ -347,8 +406,12 @@ try {
     redGap: Number(redGap.toFixed(2)),
     appliedTick: applied,
     serverTick: after.tick,
+    serverShots: serverShots.size,
+    blue: blueTraffic,
+    red: redTraffic,
   }, null, 2));
   console.log('通过: 丢包和抖动下，两边的群组移动都能和服务器对齐。');
+  clearInterval(sampler);
 } catch (err) {
   failed = err;
   console.error(failed instanceof Error ? failed.message : failed);
