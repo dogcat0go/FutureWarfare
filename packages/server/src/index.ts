@@ -2,11 +2,17 @@ import { createServer } from 'node:http';
 import { randomBytes, randomInt } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  CommandLog,
   Faction,
   Simulation,
+  encodeDelta,
+  encodeKeyframe,
   parseCommand,
+  readClientTick,
+  readSeq,
   type ClientMessage,
   type ServerMessage,
+  type Snapshot,
 } from '@fw/sim';
 
 const PORT = Number(process.env.PORT ?? 2567);
@@ -17,6 +23,31 @@ const ROOM_TTL_MS = Number(process.env.ROOM_TTL_MS ?? 10 * 60_000);
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
+function netDelay(): number {
+  const base = Number(process.env.NET_LATENCY_MS ?? 0);
+  const jitter = Number(process.env.NET_JITTER_MS ?? 0);
+  if (!(base > 0) && !(jitter > 0)) return 0;
+  const swing = (Math.random() * 2 - 1) * (Number.isFinite(jitter) ? jitter : 0);
+  return Math.max(0, (Number.isFinite(base) ? base : 0) + swing);
+}
+
+function netDrop(): boolean {
+  const loss = Number(process.env.NET_LOSS ?? 0);
+  return loss > 0 && Math.random() < loss;
+}
+
+function ship(socket: WebSocket, payload: string | Uint8Array): void {
+  if (socket.readyState !== WebSocket.OPEN) return;
+  if (netDrop()) return;
+  const body = typeof payload === 'string' ? payload : Buffer.from(payload);
+  const delay = netDelay();
+  const send = (): void => {
+    if (socket.readyState === WebSocket.OPEN) socket.send(body);
+  };
+  if (delay <= 0) send();
+  else setTimeout(send, delay);
+}
+
 interface Seat {
   faction: Faction;
   seat: 'player' | 'enemy';
@@ -24,6 +55,11 @@ interface Seat {
   socket: WebSocket | null;
   disconnectedAt: number | null;
   abandon: boolean;
+  ackedTick: number;
+  wantKeyframe: boolean;
+  log: CommandLog;
+  nextSeq: number;
+  held: Map<number, { clientTick: number; raw: unknown; at: number }>;
 }
 
 /**
@@ -39,8 +75,11 @@ class Room {
   private timer: NodeJS.Timeout | null = null;
   private nextAt = 0;
   private pulse = 0;
+  private snapSerial = 0;
   private readonly tickMs: number;
   private readonly snapshotEvery: number;
+  private history = new Map<number, Snapshot>();
+  private historyOrder: number[] = [];
 
   constructor(
     readonly id: string,
@@ -96,6 +135,11 @@ class Room {
       socket,
       disconnectedAt: null,
       abandon: false,
+      ackedTick: -1,
+      wantKeyframe: true,
+      log: new CommandLog(),
+      nextSeq: 1,
+      held: new Map(),
     };
     if (which === 'player') this.player = seat;
     else this.enemy = seat;
@@ -127,6 +171,9 @@ class Room {
     seat.socket = socket;
     seat.disconnectedAt = null;
     seat.abandon = false;
+    seat.wantKeyframe = true;
+    const snapshot = this.sim.snapshot();
+    this.remember(snapshot);
     this.send(socket, {
       t: 'welcome',
       roomId: this.id,
@@ -135,7 +182,7 @@ class Room {
       tickHz: TICK_HZ,
       snapshotHz: SNAPSHOT_HZ,
       reconnectMs: RECONNECT_MS,
-      snapshot: this.sim.snapshot(),
+      snapshot,
     });
     if (rejoined) this.say('对手已重连');
     else if (this.sim.phase === 'waiting') this.sayTo(socket, '已进入房间，等待对手');
@@ -155,16 +202,102 @@ class Room {
     this.say(`对手断开连接，${Math.round(RECONNECT_MS / 1000)} 秒内可重连`);
   }
 
-  onCommand(socket: WebSocket, seq: number, raw: unknown): void {
+  onCommand(socket: WebSocket, seqRaw: unknown, clientTickRaw: unknown, raw: unknown): void {
     const seat = this.seatBySocket(socket);
     if (!seat) return;
+    const seq = readSeq(seqRaw);
+    const clientTick = readClientTick(clientTickRaw);
+    if (seq == null) {
+      this.send(socket, { t: 'nack', seq: 0, tick: this.sim.tick, clientTick, reason: '无法识别的指令' });
+      return;
+    }
+    const prior = seat.log.recall(seq);
+    if (prior) {
+      this.reply(socket, seq, prior.tick, prior.clientTick, prior.ok, prior.reason);
+      return;
+    }
+    if (seq < seat.nextSeq) {
+      this.send(socket, { t: 'nack', seq, tick: this.sim.tick, clientTick, reason: '指令已过期' });
+      return;
+    }
+    if (seq !== seat.nextSeq) {
+      if (!seat.held.has(seq)) seat.held.set(seq, { clientTick, raw, at: Date.now() });
+      setTimeout(() => {
+        if (seat.socket) this.drainCommands(seat, seat.socket);
+      }, 520);
+      this.drainCommands(seat, socket);
+      return;
+    }
+    this.applyCommand(seat, socket, seq, clientTick, raw);
+    seat.nextSeq += 1;
+    this.drainCommands(seat, socket);
+  }
+
+  /** 抖动可能把后发的序号先送到。先按 seq 排好，缺号超过 0.5 秒就跳过。 */
+  private drainCommands(seat: Seat, socket: WebSocket): void {
+    const now = Date.now();
+    while (seat.held.size > 0) {
+      const ready = seat.held.get(seat.nextSeq);
+      if (ready) {
+        seat.held.delete(seat.nextSeq);
+        this.applyCommand(seat, socket, seat.nextSeq, ready.clientTick, ready.raw);
+        seat.nextSeq += 1;
+        continue;
+      }
+      let smallest = Infinity;
+      for (const key of seat.held.keys()) smallest = Math.min(smallest, key);
+      const waiting = seat.held.get(smallest);
+      if (!waiting || now - waiting.at < 500) return;
+      seat.nextSeq = smallest;
+    }
+  }
+
+  private applyCommand(seat: Seat, socket: WebSocket, seq: number, clientTick: number, raw: unknown): void {
+    const prior = seat.log.recall(seq);
+    if (prior) {
+      this.reply(socket, seq, prior.tick, prior.clientTick, prior.ok, prior.reason);
+      return;
+    }
+    const now = Date.now();
+    if (!seat.log.allow(now)) {
+      const result = { ok: false, reason: '指令过于频繁' };
+      seat.log.note(seq, this.sim.tick, clientTick, result, now);
+      this.reply(socket, seq, this.sim.tick, clientTick, false, result.reason);
+      return;
+    }
     const command = parseCommand(raw);
     if (!command) {
-      this.send(socket, { t: 'ack', seq, ok: false, reason: '无法识别的指令' });
+      const result = { ok: false, reason: '无法识别的指令' };
+      seat.log.note(seq, this.sim.tick, clientTick, result, now);
+      this.reply(socket, seq, this.sim.tick, clientTick, false, result.reason);
       return;
     }
     const result = this.sim.submit(seat.faction, command);
-    this.send(socket, { t: 'ack', seq, ok: result.ok, reason: result.reason });
+    seat.log.note(seq, this.sim.tick, clientTick, result, now);
+    this.reply(socket, seq, this.sim.tick, clientTick, result.ok, result.reason);
+  }
+
+  onBaseline(socket: WebSocket, tick: unknown): void {
+    const seat = this.seatBySocket(socket);
+    if (!seat || typeof tick !== 'number' || !Number.isInteger(tick)) return;
+    if (tick < 0 || !this.history.has(tick)) {
+      seat.wantKeyframe = true;
+      return;
+    }
+    seat.ackedTick = tick;
+    seat.wantKeyframe = false;
+  }
+
+  private reply(
+    socket: WebSocket,
+    seq: number,
+    tick: number,
+    clientTick: number,
+    ok: boolean,
+    reason?: string,
+  ): void {
+    if (ok) this.send(socket, { t: 'ack', seq, tick, clientTick });
+    else this.send(socket, { t: 'nack', seq, tick, clientTick, reason: reason ?? '指令被拒绝' });
   }
 
   private maybeStart(): void {
@@ -187,10 +320,31 @@ class Room {
     }
   }
 
+  private remember(snap: Snapshot): void {
+    if (this.history.has(snap.tick)) return;
+    this.history.set(snap.tick, snap);
+    this.historyOrder.push(snap.tick);
+    const min = snap.tick - this.sim.tickHz * 5;
+    while (this.historyOrder.length > 0 && this.historyOrder[0] < min) {
+      const old = this.historyOrder.shift();
+      if (old != null) this.history.delete(old);
+    }
+  }
+
   private broadcastSnapshot(): void {
-    const message: ServerMessage = { t: 'snapshot', snapshot: this.sim.snapshot() };
+    let snap = this.history.get(this.sim.tick);
+    if (!snap) {
+      snap = this.sim.snapshot();
+      this.remember(snap);
+    }
+    this.snapSerial += 1;
+    const periodic = this.snapSerial % Math.max(1, SNAPSHOT_HZ * 2) === 0;
     for (const seat of [this.player, this.enemy]) {
-      if (seat?.socket) this.send(seat.socket, message);
+      if (!seat?.socket) continue;
+      const base = this.history.get(seat.ackedTick);
+      const keyframe = seat.wantKeyframe || !base || periodic;
+      const bytes = keyframe || !base ? encodeKeyframe(snap) : encodeDelta(base, snap);
+      ship(seat.socket, bytes);
     }
   }
 
@@ -206,7 +360,7 @@ class Room {
   }
 
   send(socket: WebSocket, message: ServerMessage): void {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    ship(socket, JSON.stringify(message));
   }
 }
 
@@ -295,6 +449,17 @@ class RoomManager {
     room?.onClose(socket);
   }
 
+  get(id: string): Room | undefined {
+    return this.rooms.get(id);
+  }
+
+  closeAll(): void {
+    for (const [id, room] of this.rooms) {
+      room.stop();
+      this.rooms.delete(id);
+    }
+  }
+
   sweep(): void {
     const now = Date.now();
     for (const [id, room] of this.rooms) {
@@ -314,10 +479,10 @@ class RoomManager {
 }
 
 const socketRoom = new Map<WebSocket, Room>();
-const manager = new RoomManager();
+export const manager = new RoomManager();
 
 function send(socket: WebSocket, message: ServerMessage): void {
-  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+  ship(socket, JSON.stringify(message));
 }
 
 const httpServer = createServer((req, res) => {
@@ -333,34 +498,65 @@ const httpServer = createServer((req, res) => {
 const wss = new WebSocketServer({ server: httpServer });
 
 wss.on('connection', (socket) => {
-  socket.on('message', (data) => {
+  socket.on('message', (data, isBinary) => {
+    if (isBinary) return;
     const text = data.toString();
     if (text.length > 65536) return;
-    let message: ClientMessage;
-    try {
-      message = JSON.parse(text) as ClientMessage;
-    } catch {
-      return;
-    }
-    if (message.t === 'join') {
-      manager.join(socket, message.roomCode, message.token);
-      return;
-    }
-    const room = socketRoom.get(socket);
-    if (!room) return;
-    if (message.t === 'command') room.onCommand(socket, message.seq, message.command);
-    if (message.t === 'ping') {
-      send(socket, { t: 'pong', clientTime: message.clientTime, serverNow: Date.now(), tick: room.sim.tick });
-    }
+    const delay = netDelay();
+    const run = (): void => {
+      if (socket.readyState !== WebSocket.OPEN || netDrop()) return;
+      let message: ClientMessage;
+      try {
+        message = JSON.parse(text) as ClientMessage;
+      } catch {
+        return;
+      }
+      if (message.t === 'join') {
+        manager.join(socket, message.roomCode, message.token);
+        return;
+      }
+      const room = socketRoom.get(socket);
+      if (!room) return;
+      if (message.t === 'command') room.onCommand(socket, message.seq, message.clientTick, message.command);
+      if (message.t === 'baseline') room.onBaseline(socket, message.tick);
+      if (message.t === 'ping') {
+        send(socket, { t: 'pong', clientTime: message.clientTime, serverNow: Date.now(), tick: room.sim.tick });
+      }
+    };
+    if (delay <= 0) run();
+    else setTimeout(run, delay);
   });
   socket.on('close', () => manager.onClose(socket));
   socket.on('error', () => manager.onClose(socket));
 });
 
-setInterval(() => manager.sweep(), 5000);
+let sweepTimer: NodeJS.Timeout | null = null;
 
-httpServer.listen(PORT, '0.0.0.0', () => {
-  console.log(
-    `[server] ws://0.0.0.0:${PORT} tick=${TICK_HZ}Hz snapshot=${SNAPSHOT_HZ}Hz reconnect=${RECONNECT_MS}ms`,
-  );
-});
+export function startServer(port = PORT): void {
+  if (httpServer.listening) return;
+  sweepTimer = setInterval(() => manager.sweep(), 5000);
+  httpServer.listen(port, '0.0.0.0', () => {
+    const latency = Number(process.env.NET_LATENCY_MS ?? 0);
+    const jitter = Number(process.env.NET_JITTER_MS ?? 0);
+    const loss = Number(process.env.NET_LOSS ?? 0);
+    const net = latency > 0 || jitter > 0 || loss > 0
+      ? ` net=${latency}±${jitter}ms loss=${loss}`
+      : '';
+    console.log(
+      `[server] ws://0.0.0.0:${port} tick=${TICK_HZ}Hz snapshot=${SNAPSHOT_HZ}Hz reconnect=${RECONNECT_MS}ms${net}`,
+    );
+  });
+}
+
+export function stopServer(): Promise<void> {
+  if (sweepTimer) clearInterval(sweepTimer);
+  sweepTimer = null;
+  manager.closeAll();
+  wss.close();
+  return new Promise((resolve) => {
+    if (!httpServer.listening) resolve();
+    else httpServer.close(() => resolve());
+  });
+}
+
+if (process.env.FW_NO_LISTEN !== '1') startServer();

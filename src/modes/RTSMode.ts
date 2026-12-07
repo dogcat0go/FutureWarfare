@@ -5,7 +5,6 @@ import { Faction } from '../core/types';
 import type { InputManager, SelectionManager } from '../input/InputManager';
 import type { SceneManager } from '../rendering/SceneManager';
 import type { TerrainProvider } from '../world/TerrainProvider';
-import { FormationPlanner } from '../formation/FormationPlanner';
 import { clientToPickCoords } from '../utils/canvasCoords';
 import {
   getMeshScreenBounds,
@@ -31,12 +30,15 @@ const DRAG_THRESHOLD_PX = 5;
  */
 export class RTSMode {
   localFaction = Faction.Player;
-  onMove: ((slots: { id: number; x: number; z: number }[], x: number, z: number) => void) | null = null;
+  onMove: ((ids: number[], x: number, z: number, queue: boolean) => void) | null = null;
+  onAttackMove: ((ids: number[], x: number, z: number, queue: boolean) => void) | null = null;
+  onStop: ((ids: number[]) => void) | null = null;
   onAttack: ((ids: number[], targetId: number) => void) | null = null;
 
   private dragStart: { clientX: number; clientY: number } | null = null;
   private isDragging = false;
   private activePointerId: number | null = null;
+  private attackPointer: number | null = null;
   private selectionBox: HTMLElement;
 
   constructor(
@@ -92,6 +94,10 @@ export class RTSMode {
 
     canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      if (this.input.isKeyDown('KeyA') && !this.typing()) {
+        this.attackPointer = e.pointerId;
+        return;
+      }
 
       this.activePointerId = e.pointerId;
       this.isDragging = false;
@@ -123,6 +129,14 @@ export class RTSMode {
     });
 
     const finishPointer = (e: PointerEvent): void => {
+      if (this.attackPointer === e.pointerId) {
+        const pick = this.toPick(e.clientX, e.clientY);
+        const enemyId = this.pickEnemyTarget(pick.x, pick.y);
+        if (enemyId != null) this.issueAttackCommand(enemyId);
+        else this.issueFormationMoveCommand(pick.x, pick.y, e.shiftKey, true);
+        this.attackPointer = null;
+        return;
+      }
       if (this.activePointerId !== e.pointerId) return;
 
       if (this.dragStart) {
@@ -147,12 +161,22 @@ export class RTSMode {
       e.preventDefault();
       const pick = this.toPick(e.clientX, e.clientY);
       const enemyId = this.pickEnemyTarget(pick.x, pick.y);
-      if (enemyId != null) {
+      if (enemyId != null && !e.shiftKey) {
         this.issueAttackCommand(enemyId);
       } else {
-        this.issueFormationMoveCommand(pick.x, pick.y);
+        this.issueFormationMoveCommand(pick.x, pick.y, e.shiftKey, this.input.isKeyDown('KeyA'));
       }
     });
+  }
+
+  update(): void {
+    if (this.typing()) return;
+    if (this.input.wasKeyPressed('KeyS')) this.issueStop();
+  }
+
+  private typing(): boolean {
+    const el = document.activeElement;
+    return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
   }
 
   private resetDragState(canvas: HTMLCanvasElement): void {
@@ -253,7 +277,12 @@ export class RTSMode {
     }
   }
 
-  issueFormationMoveCommand(pickX: number, pickY: number): FormationMoveResult {
+  issueFormationMoveCommand(
+    pickX: number,
+    pickY: number,
+    queue = false,
+    attackMove = false,
+  ): FormationMoveResult {
     const selected = this.selection.getAll();
     if (selected.length === 0) {
       const reason = '未选中编队：请左键框选或点击己方单位';
@@ -285,20 +314,28 @@ export class RTSMode {
       return { ok: false, reason };
     }
 
-    const slots = FormationPlanner.planMove(this.world, alive, pick, this.terrain);
-    if (slots.length === 0) {
-      const reason = '编队指令生成失败';
+    const ids = alive.filter((id) => this.world.getComponent(id, 'unit')?.faction === this.localFaction);
+    if (ids.length === 0) {
+      const reason = '没有可移动的己方单位';
       this.toast.error(reason);
       return { ok: false, reason };
     }
+    if (attackMove) this.onAttackMove?.(ids, pick.x, pick.z, queue);
+    else this.onMove?.(ids, pick.x, pick.z, queue);
+    const verb = attackMove ? '攻击移动' : queue ? '排队移动' : '编队移动';
+    this.toast.success(`${verb}：${ids.length} 个单位`);
+    return { ok: true, unitCount: ids.length };
+  }
 
-    this.onMove?.(
-      slots.map((slot) => ({ id: slot.entityId, x: slot.moveTarget.x, z: slot.moveTarget.z })),
-      pick.x,
-      pick.z,
-    );
-    this.toast.success(`编队移动：${slots.length} 个单位前往目标`);
-    return { ok: true, unitCount: slots.length };
+  issueStop(): void {
+    const ids = this.selection.getAll().filter((id) => {
+      const health = this.world.getComponent(id, 'health');
+      const unit = this.world.getComponent(id, 'unit');
+      return health && !health.isDead && unit?.faction === this.localFaction;
+    });
+    if (ids.length === 0) return;
+    this.onStop?.(ids);
+    this.toast.info(`${ids.length} 个单位停止`);
   }
 
   issueAttackCommand(targetId: EntityId): AttackOrderResult {
@@ -484,5 +521,4 @@ export class RTSMode {
     this.selection.add(id);
   }
 
-  update(): void {}
 }

@@ -161,7 +161,18 @@ export function rebuildGrid(world: ECSWorld, grid: SpatialGrid): void {
   }
 }
 
-/** 双方单位在空闲时自动锁定最近的合法目标；建筑每 tick 重选。 */
+/** 把单位的移动目标设到地表（或飞行高度）上的这个点。 */
+export function setMovePoint(world: ECSWorld, id: EntityId, x: number, z: number): void {
+  const unit = world.getComponent(id, 'unit');
+  const movement = world.getComponent(id, 'movement');
+  if (!unit || !movement) return;
+  const surface = sampleTerrainHeight(x, z);
+  const y = unit.targetDomain === 'air' ? surface + unit.flightAltitude : surface + unit.capsuleHalfHeight;
+  movement.moveTarget = { x, y, z };
+  movement.faceTarget = { x, y, z };
+}
+
+/** 双方单位在空闲时自动锁定最近的合法目标；建筑每 tick 重选。纯移动不会进这里。 */
 export function autoTarget(world: ECSWorld, grid: SpatialGrid): void {
   for (const id of world.query('transform', 'combat', 'health', 'building')) {
     const health = world.getComponent(id, 'health')!;
@@ -221,6 +232,57 @@ function nearestEnemy(
   return best;
 }
 
+/**
+ * 纯移动：清掉攻击目标，避免被交战拉走。
+ * 攻击移动：射程内才交战，打完或目标走出射程后回到队形槽位。
+ */
+export function attackMoveThink(world: ECSWorld, grid: SpatialGrid): void {
+  for (const id of world.query('transform', 'combat', 'movement', 'unit', 'orders', 'health')) {
+    const orders = world.getComponent(id, 'orders')!;
+    const combat = world.getComponent(id, 'combat')!;
+    const movement = world.getComponent(id, 'movement')!;
+    const health = world.getComponent(id, 'health')!;
+    if (health.isDead) continue;
+    if (orders.kind === 'move') {
+      combat.targetId = null;
+      continue;
+    }
+    if (orders.kind !== 'attackMove') continue;
+
+    const unit = world.getComponent(id, 'unit')!;
+    const transform = world.getComponent(id, 'transform')!;
+    if (combat.targetId != null && !isValidCombatTarget(world, id, combat.targetId, combat.weapon)) {
+      combat.targetId = null;
+    }
+    if (combat.targetId != null) {
+      const current = world.getComponent(combat.targetId, 'transform');
+      if (current && vec3Distance(transform.position, current.position) > combat.weapon.range * 1.15) {
+        combat.targetId = null;
+      }
+    }
+    if (combat.targetId == null) {
+      combat.targetId = nearestEnemy(
+        world, grid, id, unit.faction, transform.position, combat.weapon.range, combat.weapon,
+      );
+    }
+
+    if (combat.targetId != null) {
+      const targetTransform = world.getComponent(combat.targetId, 'transform');
+      if (!targetTransform) continue;
+      const dist = vec3Distance(transform.position, targetTransform.position);
+      movement.faceTarget = { ...targetTransform.position };
+      movement.moveTarget = dist > combat.weapon.range * APPROACH_RANGE_FACTOR
+        ? { ...targetTransform.position }
+        : null;
+      continue;
+    }
+
+    if (!movement.moveTarget && orders.holdX != null && orders.holdZ != null) {
+      setMovePoint(world, id, orders.holdX, orders.holdZ);
+    }
+  }
+}
+
 export function combatOrders(world: ECSWorld): void {
   for (const id of world.query('transform', 'combat', 'movement', 'health')) {
     if (world.hasComponent(id, 'building')) continue;
@@ -229,7 +291,7 @@ export function combatOrders(world: ECSWorld): void {
     const health = world.getComponent(id, 'health')!;
     const orders = world.getComponent(id, 'orders');
     if (health.isDead) continue;
-    if (orders?.kind === 'move') continue;
+    if (orders?.kind === 'move' || orders?.kind === 'attackMove') continue;
     if (combat.targetId == null) continue;
 
     const targetId = combat.targetId;
@@ -252,7 +314,7 @@ export function combatOrders(world: ECSWorld): void {
   }
 }
 
-export function integrateMovement(world: ECSWorld, dt: number): void {
+export function integrateMovement(world: ECSWorld, dt: number, grid: SpatialGrid): void {
   for (const id of world.query('transform', 'movement')) {
     const transform = world.getComponent(id, 'transform')!;
     const movement = world.getComponent(id, 'movement')!;
@@ -261,6 +323,7 @@ export function integrateMovement(world: ECSWorld, dt: number): void {
 
     resetFrameAcceleration(movement);
     steer(world, id, movement, transform, dt);
+    separate(world, grid, id, movement, transform);
 
     movement.velocity.x += movement.acceleration.x * dt;
     movement.velocity.z += movement.acceleration.z * dt;
@@ -298,11 +361,14 @@ function steer(
   if (movement.moveTarget) {
     const dist = vec3DistXZ(movement.moveTarget, transform.position);
     const stopDist = (world.getComponent(id, 'unit')?.radius ?? 0.5) * 1.5;
-    if (dist <= stopDist) {
-      movement.moveTarget = null;
-      movement.velocity = vec3Scale(movement.velocity, 0.5);
-      const orders = world.getComponent(id, 'orders');
-      if (orders?.kind === 'move') orders.kind = 'idle';
+    const speed = Math.hypot(movement.velocity.x, movement.velocity.z);
+    const orders = world.getComponent(id, 'orders');
+    const holdDist = orders?.holdX == null || orders.holdZ == null
+      ? 0
+      : Math.hypot(movement.moveTarget.x - orders.holdX, movement.moveTarget.z - orders.holdZ);
+    const chasing = orders?.kind === 'attackMove' && holdDist > 1.25;
+    if (!chasing && (dist <= stopDist || (dist <= 1.6 && speed < 0.25))) {
+      consumeArrival(world, id, movement);
       return;
     }
     const dx = movement.moveTarget.x - transform.position.x;
@@ -323,6 +389,71 @@ function steer(
   if (dx * dx + dz * dz <= 1e-6) return;
   const yawDiff = normalizeAngle(Math.atan2(dx, dz) - transform.yaw);
   if (Math.abs(yawDiff) > TURN_ALIGN_THRESHOLD) turnToward(movement, yawDiff, dt);
+}
+
+function consumeArrival(world: ECSWorld, id: EntityId, movement: Movement): void {
+  const orders = world.getComponent(id, 'orders');
+  const next = orders && (orders.kind === 'move' || orders.kind === 'attackMove')
+    ? orders.queue.shift()
+    : undefined;
+  if (next && orders) {
+    orders.kind = next.attackMove ? 'attackMove' : 'move';
+    orders.holdX = next.x;
+    orders.holdZ = next.z;
+    if (!next.attackMove) {
+      const combat = world.getComponent(id, 'combat');
+      if (combat) combat.targetId = null;
+    }
+    setMovePoint(world, id, next.x, next.z);
+    return;
+  }
+  movement.moveTarget = null;
+  movement.velocity = vec3Scale(movement.velocity, 0.5);
+  if (orders && (orders.kind === 'move' || orders.kind === 'attackMove')) {
+    orders.kind = 'idle';
+    orders.holdX = null;
+    orders.holdZ = null;
+  }
+}
+
+function separate(
+  world: ECSWorld,
+  grid: SpatialGrid,
+  id: EntityId,
+  movement: Movement,
+  transform: import('./components').Transform,
+): void {
+  const unit = world.getComponent(id, 'unit');
+  if (!unit) return;
+  let px = 0;
+  let pz = 0;
+  const range = unit.radius + 2.6;
+  for (const otherId of grid.query(transform.position.x, transform.position.z, range)) {
+    if (otherId === id) continue;
+    const other = world.getComponent(otherId, 'unit');
+    const otherTransform = world.getComponent(otherId, 'transform');
+    if (!other || !otherTransform) continue;
+    let dx = transform.position.x - otherTransform.position.x;
+    let dz = transform.position.z - otherTransform.position.z;
+    const dist = Math.hypot(dx, dz);
+    const min = unit.radius + other.radius + 0.35;
+    if (dist >= min) continue;
+    if (dist < 1e-4) {
+      const angle = ((id * 17) % 360) * (Math.PI / 180);
+      dx = Math.sin(angle);
+      dz = Math.cos(angle);
+    } else {
+      dx /= dist;
+      dz /= dist;
+    }
+    const push = (min - Math.min(dist, min)) / min;
+    px += dx * push;
+    pz += dz * push;
+  }
+  const len = Math.hypot(px, pz);
+  if (len < 1e-4) return;
+  const scale = movement.maxAcceleration * 0.7 / len;
+  applyAcceleration(movement, { x: px * scale, y: 0, z: pz * scale });
 }
 
 function turnToward(movement: Movement, yawDiff: number, dt: number): void {
@@ -355,6 +486,8 @@ export function fireWeapons(world: ECSWorld, tick: number, dt: number, rng: Seed
     const health = world.getComponent(id, 'health')!;
     const combat = world.getComponent(id, 'combat')!;
     if (health.isDead) continue;
+    const orders = world.getComponent(id, 'orders');
+    if (orders?.kind === 'move') continue;
     combat.cooldown = Math.max(0, combat.cooldown - dt);
     const targetId = combat.targetId;
     if (targetId == null) continue;

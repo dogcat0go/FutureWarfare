@@ -15,7 +15,8 @@
     "typecheck": "tsc -p packages/sim --noEmit && tsc -p packages/server --noEmit && tsc -p tsconfig.json --noEmit",
     "build": "npm run typecheck && npm run build:server && vite build",
     "bench": "tsx scripts/bench.ts",
-    "verify": "node scripts/verify-match.mjs",
+    "verify": "tsx scripts/verify-match.ts",
+    "netsim": "tsx scripts/netsim-test.ts",
     "start": "node packages/server/dist/index.js",
     "preview": "vite preview --host 0.0.0.0 --port 5173"
   },

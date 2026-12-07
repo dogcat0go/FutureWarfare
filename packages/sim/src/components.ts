@@ -4,7 +4,13 @@ import { vec3 } from './math';
 export type TargetDomain = 'ground' | 'air';
 export type UnitCategory = 'infantry' | 'tank' | 'aircraft';
 export type BuildingType = 'hq' | 'barracks' | 'anti_air';
-export type OrderKind = 'idle' | 'move' | 'attack';
+export type OrderKind = 'idle' | 'move' | 'attack' | 'attackMove';
+
+export interface Waypoint {
+  x: number;
+  z: number;
+  attackMove: boolean;
+}
 
 export enum DamageType {
   Kinetic = 'kinetic',
@@ -95,6 +101,10 @@ export interface Building {
 
 export interface Orders {
   kind: OrderKind;
+  queue: Waypoint[];
+  /** 攻击移动交战时暂存的队形槽位，脱战后接着走。 */
+  holdX: number | null;
+  holdZ: number | null;
 }
 
 export interface ComponentMap {
@@ -172,6 +182,10 @@ export function createUnit(
     aggroRange,
     selected: false,
   };
+}
+
+export function createOrders(): Orders {
+  return { kind: 'idle', queue: [], holdX: null, holdZ: null };
 }
 
 export function createBuilding(

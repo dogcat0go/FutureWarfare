@@ -1,12 +1,26 @@
 import { Buffer } from 'node:buffer';
 import {
   BUILDING_DEFINITIONS,
+  CommandLog,
   Faction,
   ProjectileShape,
   Simulation,
+  createCombat,
+  createHealth,
+  createMovement,
+  createOrders,
+  createTransform,
+  createUnit,
+  decodePacket,
+  encodeDelta,
+  encodeKeyframe,
   getProjectileProfile,
+  getUnitDefinition,
+  planFormation,
   sampleTerrainHeight,
+  unitCapsuleHalfHeight,
   type EntityId,
+  type Snapshot,
 } from '@fw/sim';
 
 function fail(message: string): never {
@@ -165,6 +179,155 @@ function fresh(): Simulation {
   assert(!sim.world.hasEntity(id), '死亡实体应被 destroyEntity 移除');
 }
 
+{
+  const sim = fresh();
+  const player = byDef(sim, 'infantry')[0];
+  const enemy = byDef(sim, 'enemy_infantry')[0];
+  parkOthers(sim, [player, enemy]);
+  place(sim, player, 0, 0);
+  place(sim, enemy, 5, 0);
+  assert(sim.submit(Faction.Player, { type: 'move', unitIds: [player], x: 24, z: 0 }).ok, '纯移动应被接受');
+  for (let i = 0; i < 40; i++) sim.step();
+  assert(sim.world.getComponent(player, 'combat')!.targetId == null, '纯移动不应锁定敌人');
+  assert(sim.world.getComponent(player, 'orders')!.kind === 'move', '纯移动在到达前保持 move');
+  assert(sim.world.getComponent(player, 'transform')!.position.x > 2, '纯移动应继续朝目标走');
+}
+
+{
+  const sim = fresh();
+  const player = byDef(sim, 'infantry')[0];
+  const enemy = byDef(sim, 'enemy_infantry')[0];
+  parkOthers(sim, [player, enemy]);
+  place(sim, player, 0, 0);
+  place(sim, enemy, 8, 0);
+  assert(sim.submit(Faction.Player, {
+    type: 'attackMove', unitIds: [player], x: 4, z: 0,
+  }).ok, '攻击移动应被接受');
+  for (let i = 0; i < 8; i++) sim.step();
+  assert(sim.world.getComponent(player, 'combat')!.targetId === enemy, '攻击移动应在射程内交战');
+}
+
+{
+  const sim = fresh();
+  const player = byDef(sim, 'infantry')[0];
+  parkOthers(sim, [player]);
+  place(sim, player, 0, 0);
+  assert(sim.submit(Faction.Player, { type: 'move', unitIds: [player], x: 6, z: 0 }).ok, '第一段路点');
+  assert(sim.submit(Faction.Player, { type: 'move', unitIds: [player], x: 12, z: 0, queue: true }).ok, '排队路点');
+  assert(sim.world.getComponent(player, 'orders')!.queue.length === 1, '应记下后续路点');
+  let sawFirst = false;
+  for (let i = 0; i < 220 && sim.world.getComponent(player, 'orders')!.kind !== 'idle'; i++) {
+    const x = sim.world.getComponent(player, 'transform')!.position.x;
+    if (x > 4.5 && x < 8.5) sawFirst = true;
+    sim.step();
+  }
+  assert(sawFirst, '排队移动应先经过第一段');
+  assert(sim.world.getComponent(player, 'transform')!.position.x > 10, '排队移动应到达第二段');
+}
+
+{
+  const sim = fresh();
+  const player = byDef(sim, 'infantry')[0];
+  parkOthers(sim, [player]);
+  place(sim, player, 0, 0);
+  sim.submit(Faction.Player, { type: 'move', unitIds: [player], x: 40, z: 0 });
+  for (let i = 0; i < 12; i++) sim.step();
+  const moved = sim.world.getComponent(player, 'transform')!.position.x;
+  assert(sim.submit(Faction.Player, { type: 'stop', unitIds: [player] }).ok, '停止应被接受');
+  assert(sim.world.getComponent(player, 'movement')!.moveTarget == null, '停止后没有移动目标');
+  for (let i = 0; i < 20; i++) sim.step();
+  assert(sim.world.getComponent(player, 'transform')!.position.x < moved + 1.2, '停止后不应再赶往远处');
+}
+
+{
+  const sim = fresh();
+  assert(sim.submit(Faction.Player, { type: 'produce', kind: 'infantry' }).ok, '再造一名步兵');
+  sim.step();
+  const infantry = byDef(sim, 'infantry');
+  parkOthers(sim, infantry);
+  place(sim, infantry[0], 0, 0);
+  place(sim, infantry[1], 0.05, 0);
+  for (let i = 0; i < 40; i++) sim.step();
+  const a = sim.world.getComponent(infantry[0], 'transform')!.position;
+  const b = sim.world.getComponent(infantry[1], 'transform')!.position;
+  assert(Math.hypot(a.x - b.x, a.z - b.z) > 0.5, '重叠单位应被推开');
+}
+
+{
+  const stacked = Array.from({ length: 9 }, (_, i) => ({ id: i + 1, x: 0, z: 0, radius: 0.4, yaw: 0 }));
+  const slots = planFormation(stacked, { x: 10, z: -4 });
+  let minGap = Infinity;
+  for (let i = 0; i < slots.length; i++) {
+    for (let j = i + 1; j < slots.length; j++) {
+      minGap = Math.min(minGap, Math.hypot(slots[i].x - slots[j].x, slots[i].z - slots[j].z));
+    }
+  }
+  assert(minGap > 1.5, `挤在一起的编队应按网格/环形散开，最近 ${minGap.toFixed(2)}`);
+}
+
+{
+  const log = new CommandLog();
+  const now = 5_000;
+  for (let i = 0; i < 20; i++) {
+    assert(log.allow(now + i), '频率窗口内应接受指令');
+    log.note(i + 1, 8, 7, { ok: true }, now + i);
+  }
+  assert(!log.allow(now + 20), '超过每秒上限应拒绝');
+  assert(log.recall(3)?.tick === 8 && log.recall(3)?.clientTick === 7, '相同序号应能取回第一次的结果');
+  assert(log.allow(now + 1200), '一秒钟后应恢复接受');
+}
+
+{
+  const base: Snapshot = {
+    tick: 2,
+    tickHz: 20,
+    phase: 'playing',
+    winner: null,
+    resources: { player: 20, enemy: 18 },
+    barracks: { player: true, enemy: false },
+    entities: [{
+      id: 4, kind: 'unit', defId: 'tank', faction: Faction.Player,
+      x: 1, y: 0.5, z: -2, yaw: 0.4, hp: 300, maxHp: 320, targetId: null,
+    }],
+    projectiles: [],
+    events: [],
+  };
+  const next: Snapshot = {
+    ...base,
+    tick: 6,
+    entities: [{ ...base.entities[0], x: 2.4, z: -1.2, yaw: 1.1, hp: 280 }],
+  };
+  const key = decodePacket(encodeKeyframe(base), null);
+  assert(key?.keyframe && key.snapshot.entities.length === 1, '关键帧应能还原');
+  assert(Math.abs(key.snapshot.entities[0].x - 1) < 0.03, '位置量化误差应小于 0.05m');
+  const delta = decodePacket(encodeDelta(base, next), key.snapshot);
+  assert(delta != null && !delta.keyframe && delta.snapshot.tick === 6, '增量应相对已确认的帧');
+  assert(Math.abs(delta.snapshot.entities[0].x - 2.4) < 0.03, '增量应更新变化的坐标');
+  assert(delta.snapshot.entities[0].hp === 280, '增量应更新生命值');
+  const removed = decodePacket(encodeDelta(next, { ...next, tick: 8, entities: [] }), delta.snapshot);
+  assert(removed != null && removed.snapshot.entities.length === 0, '增量应带上移除的实体');
+}
+
+function spawnInfantry(sim: Simulation, faction: Faction, x: number, z: number): void {
+  const def = getUnitDefinition(faction === Faction.Enemy ? 'enemy_infantry' : 'infantry');
+  const id = sim.world.createEntity();
+  const capsule = unitCapsuleHalfHeight(def.radius, def.heightScale);
+  const y = sampleTerrainHeight(x, z) + capsule;
+  const weapon = {
+    ...def.weapon,
+    damageMultipliers: def.weapon.damageMultipliers ? { ...def.weapon.damageMultipliers } : undefined,
+  };
+  sim.world.addComponent(id, 'transform', createTransform(x, y, z, faction === Faction.Player ? Math.PI / 2 : -Math.PI / 2));
+  sim.world.addComponent(id, 'movement', createMovement(def.movement));
+  sim.world.addComponent(id, 'health', createHealth(def.health, def.armor));
+  sim.world.addComponent(id, 'combat', createCombat(weapon));
+  sim.world.addComponent(id, 'unit', createUnit(
+    def.id, def.displayName, faction, def.radius, def.mass, capsule,
+    def.category, def.targetDomain, def.flightAltitude, def.aggroRange,
+  ));
+  sim.world.addComponent(id, 'orders', createOrders());
+}
+
 const sim = new Simulation(42);
 sim.setupMatch();
 sim.startMatch();
@@ -227,3 +390,114 @@ console.log(JSON.stringify(report, null, 2));
 assert(avg < 20, `单 tick 平均耗时过高: ${avg.toFixed(2)}ms`);
 assert(maxEntities >= 12, '实体数量异常');
 assert(maxBytes > 200 && maxBytes < 256_000, `快照大小异常: ${maxBytes}`);
+
+{
+  const crowd = new Simulation(42);
+  crowd.setupMatch();
+  crowd.startMatch();
+  for (const faction of [Faction.Player, Faction.Enemy]) {
+    const have = crowd.world.query('unit').filter((id) => crowd.world.getComponent(id, 'unit')!.faction === faction).length;
+    const sign = faction === Faction.Player ? -1 : 1;
+    for (let i = have; i < 60; i++) {
+      const col = i % 10;
+      const row = Math.floor(i / 10);
+      spawnInfantry(crowd, faction, sign * (18 + col * 2.4), -14 + row * 2.4);
+    }
+  }
+  const idsOf = (faction: Faction) => crowd.world.query('unit', 'health').filter((id) => {
+    const unit = crowd.world.getComponent(id, 'unit')!;
+    const health = crowd.world.getComponent(id, 'health')!;
+    return unit.faction === faction && !health.isDead;
+  });
+  assert(idsOf(Faction.Player).length === 60 && idsOf(Faction.Enemy).length === 60, '每边应有 60 个单位');
+  crowd.submit(Faction.Player, { type: 'move', unitIds: idsOf(Faction.Player), x: -30, z: 36 });
+  crowd.submit(Faction.Enemy, { type: 'move', unitIds: idsOf(Faction.Enemy), x: 30, z: 36 });
+
+  const tickTimes: number[] = [];
+  let jsonBytes = 0;
+  let wireBytes = 0;
+  let deltaBytes = 0;
+  let deltaCount = 0;
+  let keyBytes = 0;
+  let keyCount = 0;
+  let snapCount = 0;
+  let prev: Snapshot | null = null;
+  const horizonTicks = crowd.tickHz * 8;
+  for (let i = 0; i < horizonTicks; i++) {
+    const t0 = performance.now();
+    crowd.step();
+    tickTimes.push(performance.now() - t0);
+    if (crowd.tick % 2 !== 0) continue;
+    const snap = crowd.snapshot();
+    jsonBytes += Buffer.byteLength(JSON.stringify(snap));
+    snapCount += 1;
+    const keyframe = prev == null || snapCount % 20 === 0;
+    const packet = keyframe ? encodeKeyframe(snap) : encodeDelta(prev!, snap);
+    const decoded = decodePacket(packet, keyframe ? null : prev);
+    assert(decoded != null && decoded.snapshot.entities.length === snap.entities.length, '行军快照应能解码');
+    wireBytes += packet.length;
+    if (keyframe) {
+      keyBytes += packet.length;
+      keyCount += 1;
+    } else {
+      deltaBytes += packet.length;
+      deltaCount += 1;
+    }
+    prev = snap;
+  }
+  const sortedTicks = [...tickTimes].sort((a, b) => a - b);
+  const avgTick = tickTimes.reduce((sum, n) => sum + n, 0) / tickTimes.length;
+  const p95Tick = sortedTicks[Math.floor(sortedTicks.length * 0.95)];
+  const seconds = snapCount / 10;
+  const march = {
+    unitsPerSide: 60,
+    seconds,
+    avgTickMs: Number(avgTick.toFixed(4)),
+    p95TickMs: Number(p95Tick.toFixed(4)),
+    maxTickMs: Number(sortedTicks[sortedTicks.length - 1].toFixed(4)),
+    jsonBytesPerSec: Math.round(jsonBytes / seconds),
+    wireBytesPerSec: Math.round(wireBytes / seconds),
+    avgDeltaBytes: deltaCount ? Math.round(deltaBytes / deltaCount) : 0,
+    avgKeyframeBytes: keyCount ? Math.round(keyBytes / keyCount) : 0,
+    endEntities: crowd.snapshot().entities.length,
+  };
+  console.log(JSON.stringify({ march }, null, 2));
+  assert(avgTick < 8, `60 单位行军 tick 过慢: ${avgTick.toFixed(2)}ms`);
+  assert(march.wireBytesPerSec < 80_000, `增量带宽过高: ${march.wireBytesPerSec}`);
+
+  const fight = new Simulation(7);
+  fight.setupMatch();
+  fight.startMatch();
+  for (const faction of [Faction.Player, Faction.Enemy]) {
+    const have = fight.world.query('unit').filter((id) => fight.world.getComponent(id, 'unit')!.faction === faction).length;
+    const sign = faction === Faction.Player ? -1 : 1;
+    for (let i = have; i < 60; i++) {
+      spawnInfantry(fight, faction, sign * (8 + (i % 10) * 2.2), -10 + Math.floor(i / 10) * 2.2);
+    }
+  }
+  const fightIds = (faction: Faction) => fight.world.query('unit', 'health').filter((id) => {
+    const unit = fight.world.getComponent(id, 'unit')!;
+    const health = fight.world.getComponent(id, 'health')!;
+    return unit.faction === faction && !health.isDead;
+  });
+  fight.submit(Faction.Player, { type: 'attackMove', unitIds: fightIds(Faction.Player), x: 10, z: 0 });
+  fight.submit(Faction.Enemy, { type: 'attackMove', unitIds: fightIds(Faction.Enemy), x: -10, z: 0 });
+  const fightTimes: number[] = [];
+  for (let i = 0; i < fight.tickHz * 6; i++) {
+    const t0 = performance.now();
+    fight.step();
+    fightTimes.push(performance.now() - t0);
+  }
+  fightTimes.sort((a, b) => a - b);
+  const fightAvg = fightTimes.reduce((sum, n) => sum + n, 0) / fightTimes.length;
+  const fightReport = {
+    unitsPerSide: 60,
+    seconds: 6,
+    avgTickMs: Number(fightAvg.toFixed(4)),
+    p95TickMs: Number(fightTimes[Math.floor(fightTimes.length * 0.95)].toFixed(4)),
+    maxTickMs: Number(fightTimes[fightTimes.length - 1].toFixed(4)),
+    endEntities: fight.snapshot().entities.length,
+  };
+  console.log(JSON.stringify({ fight: fightReport }, null, 2));
+  assert(fightAvg < 8, `60 对 60 交战 tick 过慢: ${fightAvg.toFixed(2)}ms`);
+}

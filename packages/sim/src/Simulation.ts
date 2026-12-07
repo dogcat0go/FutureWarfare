@@ -15,6 +15,7 @@ import {
   createCombat,
   createHealth,
   createMovement,
+  createOrders,
   createTransform,
   createUnit,
   type WeaponSpec,
@@ -23,13 +24,16 @@ import { BUILDING_DEFINITIONS } from './data/buildings';
 import { definitionIdForProduction, getUnitDefinition, unitCapsuleHalfHeight } from './data/units';
 import { sampleTerrainHeight } from './terrain';
 import { SpatialGrid } from './spatial';
+import { planFormation, type FormBody } from './formation';
 import {
   ProjectileBook,
+  attackMoveThink,
   autoTarget,
   combatOrders,
   fireWeapons,
   integrateMovement,
   rebuildGrid,
+  setMovePoint,
   toSpawn,
 } from './systems';
 import type { ClientCommand, CommandResult, ProjectileSpawn, Snapshot, SnapshotEntity } from './protocol';
@@ -107,8 +111,9 @@ export class Simulation {
 
     rebuildGrid(this.world, this.grid);
     autoTarget(this.world, this.grid);
+    attackMoveThink(this.world, this.grid);
     combatOrders(this.world);
-    integrateMovement(this.world, this.dt);
+    integrateMovement(this.world, this.dt, this.grid);
     rebuildGrid(this.world, this.grid);
     const spawned = fireWeapons(this.world, this.tick, this.dt, this.rng, this.book);
     this.recentSpawns.push(...spawned);
@@ -151,12 +156,13 @@ export class Simulation {
 
   private validate(faction: Faction, command: ClientCommand): CommandResult {
     if (command.type === 'produce') return this.validateProduce(faction, command.kind);
-    if (command.type === 'move') {
-      if (!command.slots.some((slot) => this.ownsUnit(faction, slot.id))) {
-        return { ok: false, reason: '不能移动这些单位' };
+    if (command.type === 'move' || command.type === 'attackMove' || command.type === 'stop') {
+      if (!command.unitIds.some((id) => this.ownsUnit(faction, id))) {
+        return { ok: false, reason: '不能命令这些单位' };
       }
       return { ok: true };
     }
+    if (command.type !== 'attack') return { ok: false, reason: '无法识别的指令' };
     const targetHealth = this.world.getComponent(command.targetId, 'health');
     const targetFaction = getEntityFaction(this.world, command.targetId);
     if (!targetFaction || !targetHealth || targetHealth.isDead) {
@@ -191,25 +197,15 @@ export class Simulation {
       this.applyProduce(faction, command.kind);
       return;
     }
-    if (command.type === 'move') {
-      for (const slot of command.slots) {
-        if (!this.ownsUnit(faction, slot.id)) continue;
-        const movement = this.world.getComponent(slot.id, 'movement')!;
-        const unit = this.world.getComponent(slot.id, 'unit')!;
-        const x = clamp(slot.x, -MOVE_LIMIT, MOVE_LIMIT);
-        const z = clamp(slot.z, -MOVE_LIMIT, MOVE_LIMIT);
-        const surface = sampleTerrainHeight(x, z);
-        const y = unit.targetDomain === 'air' ? surface + unit.flightAltitude : surface + unit.capsuleHalfHeight;
-        movement.moveTarget = { x, y, z };
-        movement.faceTarget = { x, y, z };
-        movement.velocity = { x: 0, y: 0, z: 0 };
-        const combat = this.world.getComponent(slot.id, 'combat');
-        if (combat) combat.targetId = null;
-        const orders = this.world.getComponent(slot.id, 'orders');
-        if (orders) orders.kind = 'move';
-      }
+    if (command.type === 'stop') {
+      for (const id of command.unitIds) this.stopUnit(faction, id);
       return;
     }
+    if (command.type === 'move' || command.type === 'attackMove') {
+      this.applyGroupMove(faction, command.unitIds, command.x, command.z, command.type === 'attackMove', command.queue === true);
+      return;
+    }
+    if (command.type !== 'attack') return;
     const domain = getTargetDomain(this.world, command.targetId);
     for (const id of command.entityIds) {
       if (!this.ownsUnit(faction, id)) continue;
@@ -220,8 +216,88 @@ export class Simulation {
       combat.targetId = command.targetId;
       movement.moveTarget = null;
       movement.faceTarget = null;
-      if (orders) orders.kind = 'attack';
+      if (orders) {
+        orders.kind = 'attack';
+        orders.queue = [];
+        orders.holdX = null;
+        orders.holdZ = null;
+      }
     }
+  }
+
+  private applyGroupMove(
+    faction: Faction,
+    unitIds: number[],
+    x: number,
+    z: number,
+    attackMove: boolean,
+    queue: boolean,
+  ): void {
+    const owned = unitIds.filter((id) => this.ownsUnit(faction, id));
+    const append = queue && owned.length > 0 && owned.every((id) => this.busy(id));
+    const bodies: FormBody[] = owned.map((id) => {
+      const transform = this.world.getComponent(id, 'transform')!;
+      const spot = append ? this.projected(id) : { x: transform.position.x, z: transform.position.z };
+      const unit = this.world.getComponent(id, 'unit')!;
+      return { id, x: spot.x, z: spot.z, radius: unit.radius, yaw: transform.yaw };
+    });
+    const tx = clamp(x, -MOVE_LIMIT, MOVE_LIMIT);
+    const tz = clamp(z, -MOVE_LIMIT, MOVE_LIMIT);
+    for (const slot of planFormation(bodies, { x: tx, z: tz })) {
+      const orders = this.world.getComponent(slot.id, 'orders');
+      const movement = this.world.getComponent(slot.id, 'movement');
+      const combat = this.world.getComponent(slot.id, 'combat');
+      if (!orders || !movement) continue;
+      if (append) {
+        orders.queue.push({ x: slot.x, z: slot.z, attackMove });
+        if (orders.queue.length > 16) orders.queue.shift();
+        continue;
+      }
+      orders.queue = [];
+      orders.kind = attackMove ? 'attackMove' : 'move';
+      orders.holdX = slot.x;
+      orders.holdZ = slot.z;
+      setMovePoint(this.world, slot.id, slot.x, slot.z);
+      movement.velocity = { x: 0, y: 0, z: 0 };
+      if (!attackMove && combat) combat.targetId = null;
+    }
+  }
+
+  private stopUnit(faction: Faction, id: number): void {
+    if (!this.ownsUnit(faction, id)) return;
+    const orders = this.world.getComponent(id, 'orders');
+    const movement = this.world.getComponent(id, 'movement');
+    const combat = this.world.getComponent(id, 'combat');
+    if (orders) {
+      orders.kind = 'idle';
+      orders.queue = [];
+      orders.holdX = null;
+      orders.holdZ = null;
+    }
+    if (movement) {
+      movement.moveTarget = null;
+      movement.faceTarget = null;
+      movement.velocity = { x: movement.velocity.x * 0.2, y: 0, z: movement.velocity.z * 0.2 };
+    }
+    if (combat) combat.targetId = null;
+  }
+
+  private busy(id: number): boolean {
+    const orders = this.world.getComponent(id, 'orders');
+    if (!orders || (orders.kind !== 'move' && orders.kind !== 'attackMove')) return false;
+    const movement = this.world.getComponent(id, 'movement');
+    return movement?.moveTarget != null || orders.queue.length > 0 || orders.holdX != null;
+  }
+
+  private projected(id: number): { x: number; z: number } {
+    const orders = this.world.getComponent(id, 'orders');
+    const last = orders?.queue[orders.queue.length - 1];
+    if (last) return { x: last.x, z: last.z };
+    if (orders?.holdX != null && orders.holdZ != null) return { x: orders.holdX, z: orders.holdZ };
+    const movement = this.world.getComponent(id, 'movement');
+    if (movement?.moveTarget) return { x: movement.moveTarget.x, z: movement.moveTarget.z };
+    const transform = this.world.getComponent(id, 'transform')!;
+    return { x: transform.position.x, z: transform.position.z };
   }
 
   private applyProduce(faction: Faction, kind: ProductionKind): void {
@@ -272,7 +348,7 @@ export class Simulation {
       def.id, def.displayName, faction, def.radius, def.mass, capsule,
       def.category, def.targetDomain, def.flightAltitude, def.aggroRange,
     ));
-    this.world.addComponent(id, 'orders', { kind: 'idle' });
+    this.world.addComponent(id, 'orders', createOrders());
     return id;
   }
 

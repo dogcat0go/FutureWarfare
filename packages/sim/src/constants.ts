@@ -15,8 +15,11 @@ export const DIRECT_HIT_PADDING = 0.35;
 
 export const INITIAL_RESOURCES = 200;
 export const RESOURCE_INCOME_PER_SEC = 8;
-export const MAX_UNITS_PER_FACTION = 30;
+export const MAX_UNITS_PER_FACTION = 60;
 export const MOVE_LIMIT = 160;
+/** 每个座位每秒最多接受的指令数。一条群组移动只算一次。 */
+export const COMMANDS_PER_SEC = 20;
+export const COMMAND_MEMORY = 96;
 
 export const PRODUCTION_COSTS = {
   tank: 100,

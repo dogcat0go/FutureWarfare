@@ -23,8 +23,23 @@ export class OrderMarkers {
   }
 
   showMove(x: number, z: number): void {
+    this.placeMove(x, z, new Color3(0.2, 0.85, 0.45));
+  }
+
+  showAttackMove(x: number, z: number): void {
+    this.placeMove(x, z, new Color3(0.95, 0.75, 0.2));
+  }
+
+  hideMove(): void {
+    this.move.setEnabled(false);
+  }
+
+  private placeMove(x: number, z: number, color: Color3): void {
     const y = this.terrain.getSurfaceHeight(x, z) + 0.15;
     this.move.position.set(x, y, z);
+    const mat = this.move.material as StandardMaterial;
+    mat.diffuseColor = color;
+    mat.emissiveColor = color;
     this.move.setEnabled(true);
     this.attack.setEnabled(false);
     this.attackId = null;

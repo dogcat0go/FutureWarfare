@@ -18,7 +18,7 @@ import { NetClient, defaultWsUrl } from '../net/NetClient';
 import { WorldView } from '../view/WorldView';
 import { ProjectileView } from '../view/ProjectileView';
 import { OrderMarkers } from '../view/OrderMarkers';
-import type { ProductionKind, Snapshot } from '@fw/sim';
+import { getUnitDefinition, planFormation, type ProductionKind, type Snapshot } from '@fw/sim';
 
 export class Game {
   readonly world = new ECSWorld();
@@ -50,6 +50,7 @@ export class Game {
   private running = false;
   private outcomeShown = false;
   private focused = false;
+  private commandUnits = new Map<number, number[]>();
 
   constructor(canvas: HTMLCanvasElement) {
     this.sceneManager = new SceneManager(canvas);
@@ -81,13 +82,23 @@ export class Game {
       this.toast,
       selectionBox,
     );
-    this.rtsMode.onMove = (slots, x, z) => {
-      this.markers.showMove(x, z);
-      this.net.sendCommand({ type: 'move', slots });
+    this.rtsMode.onMove = (ids, x, z, queue) => {
+      this.orderMove(ids, x, z, queue, false);
+    };
+    this.rtsMode.onAttackMove = (ids, x, z, queue) => {
+      this.orderMove(ids, x, z, queue, true);
+    };
+    this.rtsMode.onStop = (ids) => {
+      this.view.dropOrder(ids);
+      this.markers.hideMove();
+      const seq = this.net.sendCommand({ type: 'stop', unitIds: ids });
+      this.commandUnits.set(seq, ids);
     };
     this.rtsMode.onAttack = (entityIds, targetId) => {
+      this.view.dropOrder(entityIds);
       this.markers.showAttack(targetId);
-      this.net.sendCommand({ type: 'attack', entityIds, targetId });
+      const seq = this.net.sendCommand({ type: 'attack', entityIds, targetId });
+      this.commandUnits.set(seq, entityIds);
     };
 
     this.productionPanel.setProduceHandler((kind) => this.produce(kind));
@@ -105,8 +116,14 @@ export class Game {
       this.lobbyStatus.textContent = reason;
       this.lobby.classList.remove('hidden');
     };
-    this.net.onAck = (_seq, ok, reason) => {
-      if (!ok && reason) this.toast.error(reason);
+    this.net.onAck = (seq) => {
+      this.commandUnits.delete(seq);
+    };
+    this.net.onNack = (seq, _tick, reason) => {
+      const ids = this.commandUnits.get(seq);
+      if (ids) this.view.dropOrder(ids);
+      this.commandUnits.delete(seq);
+      this.toast.error(reason);
     };
     this.net.onWelcome = (message) => {
       this.outcomeShown = false;
@@ -154,13 +171,14 @@ export class Game {
       const now = performance.now();
       const sample = this.interp.sample(now);
       if (sample) {
-        this.view.apply(sample);
+        this.view.apply(sample, now);
         this.projectiles.sync(sample.state.events, sample.state.projectiles);
         this.projectiles.update(sample.renderTick, now);
         this.maybeFocus(sample.state);
         this.updateOutcome(sample.state);
         this.updateHud(sample.state);
       }
+      this.rtsMode.update();
       this.markers.update(this.world);
       this.renderSync.update(this.world);
       this.healthBars.update(this.world);
@@ -170,6 +188,33 @@ export class Game {
       this.input.endFrame();
       this.sceneManager.render();
     });
+  }
+
+  private orderMove(ids: number[], x: number, z: number, queue: boolean, attackMove: boolean): void {
+    if (!queue) {
+      const bodies = ids.flatMap((id) => {
+        const transform = this.world.getComponent(id, 'transform');
+        const unit = this.world.getComponent(id, 'unit');
+        if (!transform || !unit) return [];
+        return [{ id, x: transform.position.x, z: transform.position.z, radius: unit.radius, yaw: transform.yaw }];
+      });
+      const slots = planFormation(bodies, { x, z });
+      this.view.noteOrder(slots.map((slot) => {
+        const unit = this.world.getComponent(slot.id, 'unit');
+        const speed = unit ? getUnitDefinition(unit.definitionId).movement.maxSpeed : 4;
+        return { id: slot.id, x: slot.x, z: slot.z, speed };
+      }));
+    }
+    if (attackMove) this.markers.showAttackMove(x, z);
+    else this.markers.showMove(x, z);
+    const seq = this.net.sendCommand({
+      type: attackMove ? 'attackMove' : 'move',
+      unitIds: ids,
+      x,
+      z,
+      queue,
+    });
+    this.commandUnits.set(seq, ids);
   }
 
   private produce(kind: ProductionKind): void {

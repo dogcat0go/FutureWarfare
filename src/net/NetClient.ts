@@ -1,4 +1,4 @@
-import type { ClientCommand, ServerMessage, Snapshot } from '@fw/sim';
+import { decodePacket, type ClientCommand, type ServerMessage, type Snapshot } from '@fw/sim';
 
 const STORAGE_KEY = 'fw-reconnect';
 
@@ -14,6 +14,12 @@ export interface SavedSeat {
   token: string;
 }
 
+interface Outbound {
+  seq: number;
+  clientTick: number;
+  command: ClientCommand;
+}
+
 export class NetClient {
   roomId = '';
   token = '';
@@ -22,7 +28,8 @@ export class NetClient {
 
   onWelcome: ((message: Extract<ServerMessage, { t: 'welcome' }>) => void) | null = null;
   onSnapshot: ((snapshot: Snapshot) => void) | null = null;
-  onAck: ((seq: number, ok: boolean, reason?: string) => void) | null = null;
+  onAck: ((seq: number, tick: number, clientTick: number) => void) | null = null;
+  onNack: ((seq: number, tick: number, reason: string) => void) | null = null;
   onSystem: ((text: string) => void) | null = null;
   onReject: ((reason: string) => void) | null = null;
   onStatus: ((text: string) => void) | null = null;
@@ -35,6 +42,12 @@ export class NetClient {
   private droppedAt = 0;
   private allowReconnect = false;
   private manualClose = false;
+  private baseline: Snapshot | null = null;
+  private ackedTick = -1;
+  private outbox: Outbound[] = [];
+  private tickHz = 20;
+  private snapTick = 0;
+  private snapAt = 0;
 
   static loadSaved(): SavedSeat | null {
     try {
@@ -68,7 +81,9 @@ export class NetClient {
 
   sendCommand(command: ClientCommand): number {
     const seq = this.seq++;
-    this.send({ t: 'command', seq, command });
+    const item: Outbound = { seq, clientTick: this.estimateTick(), command };
+    this.outbox.push(item);
+    this.send({ t: 'command', seq: item.seq, clientTick: item.clientTick, command });
     return seq;
   }
 
@@ -82,6 +97,7 @@ export class NetClient {
   private open(): void {
     this.socket?.close();
     const socket = new WebSocket(this.url);
+    socket.binaryType = 'arraybuffer';
     this.socket = socket;
     this.onStatus?.('正在连接服务器…');
     socket.addEventListener('open', () => {
@@ -96,6 +112,10 @@ export class NetClient {
     });
     socket.addEventListener('message', (event) => {
       if (this.socket !== socket) return;
+      if (event.data instanceof ArrayBuffer) {
+        this.onBinary(new Uint8Array(event.data));
+        return;
+      }
       this.onMessage(String(event.data));
     });
     socket.addEventListener('close', () => {
@@ -106,6 +126,23 @@ export class NetClient {
     socket.addEventListener('error', () => {
       this.onStatus?.('连接出错');
     });
+  }
+
+  private onBinary(buf: Uint8Array): void {
+    const decoded = decodePacket(buf, this.baseline);
+    if (!decoded) {
+      this.baseline = null;
+      this.ackedTick = -1;
+      this.send({ t: 'baseline', tick: -1 });
+      return;
+    }
+    this.baseline = decoded.snapshot;
+    this.noteTick(decoded.snapshot);
+    this.onSnapshot?.(decoded.snapshot);
+    if (decoded.snapshot.tick !== this.ackedTick) {
+      this.ackedTick = decoded.snapshot.tick;
+      this.send({ t: 'baseline', tick: this.ackedTick });
+    }
   }
 
   private onMessage(raw: string): void {
@@ -123,22 +160,51 @@ export class NetClient {
       this.allowReconnect = true;
       this.droppedAt = 0;
       this.pending = { roomCode: message.roomId, token: message.token };
+      this.baseline = message.snapshot;
+      this.ackedTick = message.snapshot.tick;
+      this.noteTick(message.snapshot);
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
         roomId: message.roomId,
         token: message.token,
       }));
       this.onWelcome?.(message);
       this.onSnapshot?.(message.snapshot);
+      this.send({ t: 'baseline', tick: message.snapshot.tick });
+      for (const item of this.outbox) {
+        this.send({ t: 'command', seq: item.seq, clientTick: item.clientTick, command: item.command });
+      }
       return;
     }
-    if (message.t === 'snapshot') this.onSnapshot?.(message.snapshot);
-    if (message.t === 'ack') this.onAck?.(message.seq, message.ok, message.reason);
+    if (message.t === 'ack') {
+      this.forget(message.seq);
+      this.onAck?.(message.seq, message.tick, message.clientTick);
+    }
+    if (message.t === 'nack') {
+      this.forget(message.seq);
+      this.onNack?.(message.seq, message.tick, message.reason);
+    }
     if (message.t === 'system') this.onSystem?.(message.text);
     if (message.t === 'reject') {
       this.allowReconnect = false;
       NetClient.clearSaved();
       this.onReject?.(message.reason);
     }
+  }
+
+  private forget(seq: number): void {
+    this.outbox = this.outbox.filter((item) => item.seq !== seq);
+  }
+
+  private noteTick(snap: Snapshot): void {
+    this.tickHz = snap.tickHz || 20;
+    this.snapTick = snap.tick;
+    this.snapAt = performance.now();
+  }
+
+  private estimateTick(): number {
+    if (!this.snapAt) return 0;
+    const ahead = ((performance.now() - this.snapAt) / 1000) * this.tickHz;
+    return Math.max(0, Math.round(this.snapTick + ahead));
   }
 
   private scheduleReconnect(): void {

@@ -20,6 +20,8 @@ export {
   DIRECT_HIT_PADDING,
   INITIAL_RESOURCES,
   INTERP_DELAY_MS,
+  COMMAND_MEMORY,
+  COMMANDS_PER_SEC,
   MAX_UNITS_PER_FACTION,
   MIN_FLIGHT_TIME_SEC,
   MIN_SHELL_FLIGHT_TIME_SEC,
@@ -41,6 +43,7 @@ export {
   createCombat,
   createHealth,
   createMovement,
+  createOrders,
   createTransform,
   createUnit,
   dampForDt,
@@ -60,6 +63,7 @@ export type {
   OrderKind,
   Orders,
   TargetDomain,
+  Waypoint,
   Transform,
   Unit,
   UnitCategory,
@@ -103,12 +107,18 @@ export type { BuildingDefinition } from './data/buildings';
 
 export { SpatialGrid } from './spatial';
 export { Simulation } from './Simulation';
-export { parseCommand } from './protocol';
+export { planFormation } from './formation';
+export type { FormBody, FormSlot } from './formation';
+export { CommandLog } from './commandLog';
+export type { LoggedCommand } from './commandLog';
+export { decodePacket, encodeDelta, encodeKeyframe } from './codec';
+export type { DecodedPacket } from './codec';
+export { parseCommand, readClientTick, readSeq } from './protocol';
 export type {
   ClientCommand,
   ClientMessage,
   CommandResult,
-  MoveSlot,
+  MoveCommand,
   ProjectileSpawn,
   ServerMessage,
   Snapshot,
