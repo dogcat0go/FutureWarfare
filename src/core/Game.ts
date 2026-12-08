@@ -18,7 +18,7 @@ import { NetClient, defaultWsUrl } from '../net/NetClient';
 import { WorldView } from '../view/WorldView';
 import { ProjectileView } from '../view/ProjectileView';
 import { OrderMarkers } from '../view/OrderMarkers';
-import { getUnitDefinition, planFormation, type ProductionKind, type Snapshot } from '@fw/sim';
+import { getUnitDefinition, planFormation, type MatchSummary, type ProductionKind, type Snapshot } from '@fw/sim';
 
 export class Game {
   readonly world = new ECSWorld();
@@ -51,6 +51,11 @@ export class Game {
   private outcomeShown = false;
   private focused = false;
   private commandUnits = new Map<number, number[]>();
+  private mode: { kind: 'ai'; difficulty: 'easy' | 'normal' } | { kind: 'pvp' } | null = null;
+  private queueSince = 0;
+  private summary: MatchSummary | null = null;
+  private surrenderArmed = 0;
+  private fillAiButton: HTMLButtonElement;
 
   constructor(canvas: HTMLCanvasElement) {
     this.sceneManager = new SceneManager(canvas);
@@ -102,10 +107,9 @@ export class Game {
     };
 
     this.productionPanel.setProduceHandler((kind) => this.produce(kind));
-    this.gameOverOverlay.setRestartHandler(() => {
-      NetClient.clearSaved();
-      window.location.reload();
-    });
+    this.gameOverOverlay.setRestartHandler(() => this.rematch());
+    this.gameOverOverlay.setMenuHandler(() => this.returnToMenu());
+    this.fillAiButton = document.getElementById('fill-ai') as HTMLButtonElement;
 
     this.net.onStatus = (text) => {
       this.lobbyStatus.textContent = text;
@@ -126,28 +130,53 @@ export class Game {
       this.toast.error(reason);
     };
     this.net.onWelcome = (message) => {
+      this.resetView();
       this.outcomeShown = false;
       this.focused = false;
+      this.summary = null;
+      this.gameOverOverlay.hide();
       this.rtsMode.localFaction = message.seat === 'enemy' ? Faction.Enemy : Faction.Player;
-      this.roomLabel.textContent = `房间 ${message.roomId} · ${message.seat === 'player' ? '蓝方' : '红方'}`;
-      this.lobby.classList.add('hidden');
+      const side = message.seat === 'player' ? '蓝方' : '红方';
+      this.roomLabel.textContent = `房间 ${message.roomId} · ${side}`;
       this.toast.info(message.seat === 'player' ? '你是蓝方（西侧）' : '你是红方（东侧）');
+    };
+    this.net.onSummary = (summary) => {
+      this.summary = summary;
+      if (this.latest?.phase === 'finished') {
+        this.outcomeShown = false;
+        this.presentOutcome();
+      }
     };
     this.net.onSnapshot = (snapshot) => {
       this.latest = snapshot;
       this.interp.push(snapshot);
     };
 
+    document.getElementById('ai-easy')!.addEventListener('click', () => this.startAi('easy'));
+    document.getElementById('ai-normal')!.addEventListener('click', () => this.startAi('normal'));
     document.getElementById('quick-match')!.addEventListener('click', () => {
+      this.mode = { kind: 'pvp' };
+      this.queueSince = performance.now();
+      this.fillAiButton.hidden = true;
       this.lobbyStatus.textContent = '正在匹配…';
       this.net.join();
     });
+    this.fillAiButton.addEventListener('click', () => {
+      this.mode = { kind: 'ai', difficulty: 'normal' };
+      this.fillAiButton.hidden = true;
+      this.lobbyStatus.textContent = '改为和电脑打（普通）…';
+      this.net.fillAi('normal');
+    });
+    document.getElementById('surrender-btn')!.addEventListener('click', () => this.surrender());
     document.getElementById('join-room')!.addEventListener('click', () => {
       const code = (document.getElementById('room-code') as HTMLInputElement).value;
       if (!code.trim()) {
         this.toast.error('请输入房间号');
         return;
       }
+      this.mode = { kind: 'pvp' };
+      this.queueSince = performance.now();
+      this.fillAiButton.hidden = true;
       this.lobbyStatus.textContent = `正在加入 ${code.trim().toUpperCase()}…`;
       this.net.join(code);
     });
@@ -217,6 +246,67 @@ export class Game {
     this.commandUnits.set(seq, ids);
   }
 
+  private startAi(difficulty: 'easy' | 'normal'): void {
+    this.mode = { kind: 'ai', difficulty };
+    this.queueSince = 0;
+    this.fillAiButton.hidden = true;
+    this.lobbyStatus.textContent = `正在进入人机对战（${difficulty === 'easy' ? '简单' : '普通'}）…`;
+    this.lobby.classList.add('hidden');
+    this.net.joinAi(difficulty);
+  }
+
+  private surrender(): void {
+    if (!this.latest || this.latest.phase !== 'playing') return;
+    const now = performance.now();
+    if (now - this.surrenderArmed > 2500) {
+      this.surrenderArmed = now;
+      this.toast.info('再点一次确认投降');
+      return;
+    }
+    this.surrenderArmed = 0;
+    this.net.sendCommand({ type: 'surrender' });
+  }
+
+  private rematch(): void {
+    this.gameOverOverlay.hide();
+    this.outcomeShown = false;
+    this.summary = null;
+    NetClient.clearSaved();
+    if (this.mode?.kind === 'ai') this.startAi(this.mode.difficulty);
+    else {
+      this.mode = { kind: 'pvp' };
+      this.queueSince = performance.now();
+      this.lobby.classList.remove('hidden');
+      this.lobbyStatus.textContent = '正在匹配…';
+      this.net.join();
+    }
+  }
+
+  private returnToMenu(): void {
+    this.net.close();
+    NetClient.clearSaved();
+    this.resetView();
+    this.outcomeShown = false;
+    this.summary = null;
+    this.focused = false;
+    this.latest = null;
+    this.mode = null;
+    this.queueSince = 0;
+    this.fillAiButton.hidden = true;
+    this.gameOverOverlay.hide();
+    this.lobbyStatus.textContent = '选择匹配方式';
+    this.roomLabel.textContent = '未加入房间';
+    this.lobby.classList.remove('hidden');
+  }
+
+  private resetView(): void {
+    this.view.clear();
+    this.projectiles.reset();
+    this.interp.clear();
+    this.selection.clear();
+    this.commandUnits.clear();
+  }
+
   private produce(kind: ProductionKind): void {
     if (!this.latest || this.latest.phase !== 'playing') return;
     this.net.sendCommand({ type: 'produce', kind });
@@ -231,10 +321,25 @@ export class Game {
   }
 
   private updateOutcome(snapshot: Snapshot): void {
-    if (snapshot.phase !== 'finished' || this.outcomeShown) return;
+    if (snapshot.phase === 'playing') {
+      this.lobby.classList.add('hidden');
+      this.fillAiButton.hidden = true;
+    }
+    if (snapshot.phase === 'waiting' && this.queueSince && performance.now() - this.queueSince > 20_000) {
+      this.fillAiButton.hidden = false;
+      this.lobby.classList.remove('hidden');
+      this.lobbyStatus.textContent = '20 秒还没有对手，可以改为和电脑打';
+    }
+    if (snapshot.phase !== 'finished') return;
+    this.presentOutcome();
+  }
+
+  private presentOutcome(): void {
+    if (this.outcomeShown || this.latest?.phase !== 'finished') return;
     this.outcomeShown = true;
+    const seat = this.rtsMode.localFaction === Faction.Enemy ? 'enemy' : 'player';
     const mine = this.rtsMode.localFaction;
-    this.gameOverOverlay.show(snapshot.winner === mine);
+    this.gameOverOverlay.show(this.latest.winner === mine, this.summary, seat);
   }
 
   private updateHud(snapshot: Snapshot): void {
@@ -243,7 +348,9 @@ export class Game {
     const barracks = snapshot.barracks[mine];
     const phase = snapshot.phase === 'waiting' ? '等待对手' : snapshot.phase === 'finished' ? '对局结束' : '交战中';
     const selected = this.selection.getAll().length;
-    this.hudBadge.textContent = `${phase} | 资源 ${Math.floor(resources)} | 选中 ${selected} | tick ${snapshot.tick}`;
+    const seconds = Math.floor(snapshot.tick / snapshot.tickHz);
+    const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    this.hudBadge.textContent = `${phase} | ${clock} | 资源 ${Math.floor(resources)} | 选中 ${selected}`;
     this.productionPanel.update(resources, barracks, snapshot.phase !== 'playing');
   }
 

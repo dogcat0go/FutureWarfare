@@ -25,6 +25,13 @@ export class InterpBuffer {
   private jitter = 0;
   private lastGap = 0;
 
+  clear(): void {
+    this.items = [];
+    this.delay = INTERP_DELAY_MS;
+    this.jitter = 0;
+    this.lastGap = 0;
+  }
+
   push(snap: Snapshot): void {
     const recv = performance.now();
     const last = this.items[this.items.length - 1];

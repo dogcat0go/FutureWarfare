@@ -1,4 +1,4 @@
-import { SnapshotBuffer, type ClientCommand, type ServerMessage, type Snapshot } from '@fw/sim';
+import { SnapshotBuffer, type ClientCommand, type MatchSummary, type ServerMessage, type Snapshot } from '@fw/sim';
 
 const STORAGE_KEY = 'fw-reconnect';
 
@@ -32,12 +32,18 @@ export class NetClient {
   onNack: ((seq: number, tick: number, reason: string) => void) | null = null;
   onSystem: ((text: string) => void) | null = null;
   onReject: ((reason: string) => void) | null = null;
+  onSummary: ((summary: MatchSummary) => void) | null = null;
   onStatus: ((text: string) => void) | null = null;
 
   private socket: WebSocket | null = null;
   private url = '';
   private seq = 1;
-  private pending: { roomCode?: string; token?: string } | null = null;
+  private pending: {
+    roomCode?: string;
+    token?: string;
+    versus?: 'ai' | 'pvp';
+    difficulty?: 'easy' | 'normal';
+  } | null = null;
   private reconnectTimer = 0;
   private droppedAt = 0;
   private allowReconnect = false;
@@ -73,10 +79,22 @@ export class NetClient {
     this.pending = {
       roomCode: roomCode?.trim().toUpperCase() || undefined,
       token,
+      versus: 'pvp',
     };
     this.manualClose = false;
     this.allowReconnect = false;
     this.open();
+  }
+
+  joinAi(difficulty: 'easy' | 'normal'): void {
+    this.pending = { versus: 'ai', difficulty };
+    this.manualClose = false;
+    this.allowReconnect = false;
+    this.open();
+  }
+
+  fillAi(difficulty: 'easy' | 'normal'): void {
+    this.send({ t: 'fill-ai', difficulty });
   }
 
   sendCommand(command: ClientCommand): number {
@@ -108,6 +126,8 @@ export class NetClient {
         t: 'join',
         roomCode: pending.roomCode,
         token: pending.token,
+        versus: pending.versus,
+        difficulty: pending.difficulty,
       }));
     });
     socket.addEventListener('message', (event) => {
@@ -157,7 +177,7 @@ export class NetClient {
       this.reconnectMs = message.reconnectMs;
       this.allowReconnect = true;
       this.droppedAt = 0;
-      this.pending = { roomCode: message.roomId, token: message.token };
+      this.pending = { roomCode: message.roomId, token: message.token, versus: 'pvp' };
       this.buffer.reset(message.snapshot);
       this.ackedTick = message.snapshot.tick;
       this.noteTick(message.snapshot);
@@ -181,6 +201,7 @@ export class NetClient {
       this.forget(message.seq);
       this.onNack?.(message.seq, message.tick, message.reason);
     }
+    if (message.t === 'summary') this.onSummary?.(message.summary);
     if (message.t === 'system') this.onSystem?.(message.text);
     if (message.t === 'reject') {
       this.allowReconnect = false;

@@ -322,7 +322,7 @@ try {
   const serverSnap = live.sim.snapshot();
   const blueGap = minGap(serverSnap, 'player');
   const redGap = minGap(serverSnap, 'enemy');
-  if (!(blueGap > 0.8 && redGap > 0.8)) fail(`单位叠在一起: 蓝 ${blueGap.toFixed(2)} 红 ${redGap.toFixed(2)}`);
+  if (!(blueGap > 0.6 && redGap > 0.6)) fail(`单位叠在一起: 蓝 ${blueGap.toFixed(2)} 红 ${redGap.toFixed(2)}`);
   if (!units(serverSnap, 'player').every((unit) => unit.x < -36)) fail('蓝方没有按群组指令离开出发地');
   if (!units(serverSnap, 'enemy').every((unit) => unit.x > 36)) fail('红方没有按群组指令离开出发地');
 

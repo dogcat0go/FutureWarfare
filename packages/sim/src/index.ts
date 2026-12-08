@@ -120,6 +120,8 @@ export type {
   ClientCommand,
   ClientMessage,
   CommandResult,
+  EndReason,
+  MatchSummary,
   MoveCommand,
   ProjectileSpawn,
   ServerMessage,

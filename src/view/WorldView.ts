@@ -45,6 +45,12 @@ export class WorldView {
     for (const id of ids) this.leads.delete(id);
   }
 
+  clear(): void {
+    for (const id of [...this.world.getAllEntities()]) this.remove(id);
+    this.shown.clear();
+    this.leads.clear();
+  }
+
   apply(sample: RenderSample, now = performance.now()): void {
     const dt = this.lastNow ? Math.min(0.05, (now - this.lastNow) / 1000) : 0.016;
     this.lastNow = now;
