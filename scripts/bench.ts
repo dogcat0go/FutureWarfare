@@ -5,7 +5,9 @@ import {
   ProjectileShape,
   Simulation,
   getProjectileProfile,
+  landOnTerrain,
   sampleTerrainHeight,
+  sampleTrajectoryFraction,
   type EntityId,
 } from '@fw/sim';
 
@@ -157,6 +159,50 @@ function fresh(): Simulation {
 
 {
   const sim = fresh();
+  const tank = byDef(sim, 'tank')[0];
+  const enemy = byDef(sim, 'enemy_infantry')[0];
+  parkOthers(sim, [tank, enemy]);
+  place(sim, tank, -20, 6);
+  place(sim, enemy, 0, 6);
+  sim.world.getComponent(tank, 'combat')!.weapon.spread = 0;
+  sim.world.getComponent(tank, 'orders')!.kind = 'attack';
+  sim.world.getComponent(tank, 'combat')!.targetId = enemy;
+  sim.world.getComponent(enemy, 'orders')!.kind = 'move';
+  const before = hp(sim, enemy);
+  sim.step();
+  const shell = sim.snapshot().events.find((event) => event.profileId === 'tank_shell');
+  assert(shell, '地形测试应打出炮弹');
+  const ground = sampleTerrainHeight(shell.ix, shell.iz);
+  assert(Math.abs(shell.iy - ground) < 0.08, `炮弹落点应贴地，落差 ${shell.iy - ground}`);
+  const profile = getProjectileProfile('tank_shell');
+  const origin = { x: shell.ox, y: shell.oy, z: shell.oz };
+  const impact = { x: shell.ix, y: shell.iy, z: shell.iz };
+  for (let step = 1; step < 8; step++) {
+    const point = sampleTrajectoryFraction(profile, origin, impact, step / 8);
+    assert(point.y >= sampleTerrainHeight(point.x, point.z) - 0.08, '炮弹飞行中途不应穿过地形');
+  }
+  while (sim.tick < shell.impactTick) sim.step();
+  assert(hp(sim, enemy) < before, '站在落点上的单位应被贴地溅射命中');
+}
+
+{
+  const profile = getProjectileProfile('infantry_bullet');
+  let blocked = false;
+  for (let x = -40; x <= 20 && !blocked; x += 4) {
+    for (let z = -40; z <= 40 && !blocked; z += 4) {
+      const origin = { x, y: sampleTerrainHeight(x, z) + 0.15, z };
+      const aim = { x: x + 40, y: origin.y, z };
+      const hit = landOnTerrain(profile, origin, aim);
+      const aimDist = 40;
+      const hitDist = Math.hypot(hit.x - origin.x, hit.z - origin.z);
+      blocked = hitDist < aimDist - 2 && Math.abs(hit.y - sampleTerrainHeight(hit.x, hit.z)) < 0.08;
+    }
+  }
+  assert(blocked, '应能找到一段被山坡挡住的直线弹道');
+}
+
+{
+  const sim = fresh();
   const id = byDef(sim, 'infantry')[0];
   const health = sim.world.getComponent(id, 'health')!;
   health.current = 0;
@@ -187,8 +233,8 @@ for (let i = 0; i < horizon && sim.phase === 'playing'; i++) {
       if (hq != null && ids.length) sim.submit(faction, { type: 'attack', entityIds: ids, targetId: hq });
       const resources = faction === Faction.Player ? sim.playerResources : sim.enemyResources;
       const barracks = faction === Faction.Player ? sim.playerBarracksAlive : sim.enemyBarracksAlive;
-      const kind = resources >= 150 ? 'aircraft' : resources >= 100 ? 'tank' : barracks ? 'infantry' : null;
-      if (kind && resources >= (kind === 'aircraft' ? 150 : kind === 'tank' ? 100 : 30)) {
+      const kind = resources >= 220 ? 'bomber' : resources >= 150 ? 'fighter' : resources >= 120 ? 'helicopter' : resources >= 100 ? 'tank' : barracks ? 'infantry' : null;
+      if (kind && resources >= (kind === 'bomber' ? 220 : kind === 'fighter' ? 150 : kind === 'helicopter' ? 120 : kind === 'tank' ? 100 : 30)) {
         sim.submit(faction, { type: 'produce', kind });
       }
     }

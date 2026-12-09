@@ -18,7 +18,8 @@ import { NetClient, defaultWsUrl } from '../net/NetClient';
 import { WorldView } from '../view/WorldView';
 import { ProjectileView } from '../view/ProjectileView';
 import { OrderMarkers } from '../view/OrderMarkers';
-import type { ProductionKind, Snapshot } from '@fw/sim';
+import { productionOption, type ProductionKind, type Snapshot } from '@fw/sim';
+import { loadLoadout, saveLoadout } from '../account/Loadout';
 
 export class Game {
   readonly world = new ECSWorld();
@@ -90,7 +91,13 @@ export class Game {
       this.net.sendCommand({ type: 'attack', entityIds, targetId });
     };
 
+    this.productionPanel.setLoadout(loadLoadout());
     this.productionPanel.setProduceHandler((kind) => this.produce(kind));
+    this.productionPanel.setLoadoutHandler((kinds) => {
+      const saved = saveLoadout(kinds);
+      this.productionPanel.setLoadout(saved);
+      this.net.sendLoadout(saved);
+    });
     this.gameOverOverlay.setRestartHandler(() => {
       NetClient.clearSaved();
       window.location.reload();
@@ -123,7 +130,7 @@ export class Game {
 
     document.getElementById('quick-match')!.addEventListener('click', () => {
       this.lobbyStatus.textContent = '正在匹配…';
-      this.net.join();
+      this.net.join(undefined, undefined, loadLoadout());
     });
     document.getElementById('join-room')!.addEventListener('click', () => {
       const code = (document.getElementById('room-code') as HTMLInputElement).value;
@@ -132,7 +139,7 @@ export class Game {
         return;
       }
       this.lobbyStatus.textContent = `正在加入 ${code.trim().toUpperCase()}…`;
-      this.net.join(code);
+      this.net.join(code, undefined, loadLoadout());
     });
 
     window.addEventListener('resize', () => this.sceneManager.resize());
@@ -147,7 +154,7 @@ export class Game {
     const saved = NetClient.loadSaved();
     if (saved) {
       this.lobbyStatus.textContent = `正在重连房间 ${saved.roomId}…`;
-      this.net.join(saved.roomId, saved.token);
+      this.net.join(saved.roomId, saved.token, loadLoadout());
     }
 
     this.sceneManager.engine.runRenderLoop(() => {
@@ -175,6 +182,7 @@ export class Game {
   private produce(kind: ProductionKind): void {
     if (!this.latest || this.latest.phase !== 'playing') return;
     this.net.sendCommand({ type: 'produce', kind });
+    this.toast.info(`生产 ${productionOption(kind).displayName}`);
   }
 
   private maybeFocus(snapshot: Snapshot): void {

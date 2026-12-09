@@ -6,6 +6,8 @@ export interface RenderSample {
   from: Snapshot;
   to: Snapshot;
   state: Snapshot;
+  /** 快照迟到时，沿速度外推的秒数。正常插值时为 0，这样弹道仍停在延迟时间轴上。 */
+  extrapolateSec: number;
 }
 
 export class InterpBuffer {
@@ -37,6 +39,8 @@ export class InterpBuffer {
     }
     const renderTick = left.snap.tick + (right.snap.tick - left.snap.tick) * alpha;
     const state = renderTick + 1e-4 >= right.snap.tick ? right.snap : left.snap;
-    return { renderTick, alpha, from: left.snap, to: right.snap, state };
+    const lateMs = right === left && renderAt > left.recv ? renderAt - left.recv : 0;
+    const extrapolateSec = Math.min(INTERP_DELAY_MS, lateMs) / 1000;
+    return { renderTick, alpha, from: left.snap, to: right.snap, state, extrapolateSec };
   }
 }

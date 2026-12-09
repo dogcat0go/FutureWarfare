@@ -1,4 +1,4 @@
-import type { ClientCommand, ServerMessage, Snapshot } from '@fw/sim';
+import type { ClientCommand, ProductionKind, ServerMessage, Snapshot } from '@fw/sim';
 
 const STORAGE_KEY = 'fw-reconnect';
 
@@ -30,7 +30,8 @@ export class NetClient {
   private socket: WebSocket | null = null;
   private url = '';
   private seq = 1;
-  private pending: { roomCode?: string; token?: string } | null = null;
+  private pending: { roomCode?: string; token?: string; loadout?: ProductionKind[] } | null = null;
+  private loadout: ProductionKind[] | undefined;
   private reconnectTimer = 0;
   private droppedAt = 0;
   private allowReconnect = false;
@@ -56,14 +57,20 @@ export class NetClient {
     this.url = url;
   }
 
-  join(roomCode?: string, token?: string): void {
+  join(roomCode?: string, token?: string, loadout?: ProductionKind[]): void {
+    if (loadout) this.loadout = loadout;
     this.pending = {
       roomCode: roomCode?.trim().toUpperCase() || undefined,
       token,
+      loadout: this.loadout,
     };
     this.manualClose = false;
     this.allowReconnect = false;
     this.open();
+  }
+
+  sendLoadout(kinds: ProductionKind[]): void {
+    this.send({ t: 'loadout', kinds });
   }
 
   sendCommand(command: ClientCommand): number {
@@ -92,6 +99,7 @@ export class NetClient {
         t: 'join',
         roomCode: pending.roomCode,
         token: pending.token,
+        loadout: pending.loadout,
       }));
     });
     socket.addEventListener('message', (event) => {
@@ -122,7 +130,7 @@ export class NetClient {
       this.reconnectMs = message.reconnectMs;
       this.allowReconnect = true;
       this.droppedAt = 0;
-      this.pending = { roomCode: message.roomId, token: message.token };
+      this.pending = { roomCode: message.roomId, token: message.token, loadout: this.loadout };
       sessionStorage.setItem(STORAGE_KEY, JSON.stringify({
         roomId: message.roomId,
         token: message.token,
@@ -154,7 +162,7 @@ export class NetClient {
       return;
     }
     this.onStatus?.('连接中断，正在重连…');
-    this.pending = { roomCode: this.roomId, token: this.token };
+    this.pending = { roomCode: this.roomId, token: this.token, loadout: this.loadout };
     window.clearTimeout(this.reconnectTimer);
     this.reconnectTimer = window.setTimeout(() => this.open(), 700);
   }

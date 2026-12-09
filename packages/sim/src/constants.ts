@@ -18,12 +18,14 @@ export const RESOURCE_INCOME_PER_SEC = 8;
 export const MAX_UNITS_PER_FACTION = 30;
 export const MOVE_LIMIT = 160;
 
-export const PRODUCTION_COSTS = {
-  tank: 100,
-  infantry: 30,
-  aircraft: 150,
-} as const;
-
-export type ProductionKind = keyof typeof PRODUCTION_COSTS;
+export {
+  DEFAULT_LOADOUT,
+  PRODUCTION_CATALOG,
+  PRODUCTION_COSTS,
+  normalizeProductionKind,
+  productionOption,
+  sanitizeLoadout,
+} from './data/production';
+export type { ProductionKind, ProductionOption } from './data/production';
 
 export const TERRAIN_SCALE = 0.04;

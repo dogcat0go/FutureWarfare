@@ -6,8 +6,10 @@ import {
   INITIAL_RESOURCES,
   MAX_UNITS_PER_FACTION,
   MOVE_LIMIT,
-  PRODUCTION_COSTS,
   RESOURCE_INCOME_PER_SEC,
+  normalizeProductionKind,
+  productionOption,
+  sanitizeLoadout,
   type ProductionKind,
 } from './constants';
 import {
@@ -60,6 +62,7 @@ export class Simulation {
   private recentSpawns: ProjectileSpawn[] = [];
   private playerBarracksId: number | null = null;
   private enemyBarracksId: number | null = null;
+  private loadouts = new Map<Faction, ProductionKind[]>();
 
   constructor(seed: number, tickHz = DEFAULT_TICK_HZ) {
     this.seed = seed >>> 0;
@@ -88,6 +91,10 @@ export class Simulation {
 
   startMatch(): void {
     if (this.phase === 'waiting') this.phase = 'playing';
+  }
+
+  setLoadout(faction: Faction, kinds: unknown): void {
+    this.loadouts.set(faction, sanitizeLoadout(kinds));
   }
 
   submit(faction: Faction, command: ClientCommand): CommandResult {
@@ -127,9 +134,10 @@ export class Simulation {
       const building = this.world.getComponent(id, 'building');
       const combat = this.world.getComponent(id, 'combat');
       if (unit) {
-        entities.push(entitySnap(id, 'unit', unit.definitionId, unit.faction, transform, health, combat?.targetId ?? null));
+        const movement = this.world.getComponent(id, 'movement');
+        entities.push(entitySnap(id, 'unit', unit.definitionId, unit.faction, transform, health, combat?.targetId ?? null, movement?.velocity.x ?? 0, movement?.velocity.z ?? 0));
       } else if (building) {
-        entities.push(entitySnap(id, 'building', building.type, building.faction, transform, health, combat?.targetId ?? null));
+        entities.push(entitySnap(id, 'building', building.type, building.faction, transform, health, combat?.targetId ?? null, 0, 0));
       }
     }
     entities.sort((a, b) => a.id - b.id);
@@ -150,7 +158,11 @@ export class Simulation {
   }
 
   private validate(faction: Faction, command: ClientCommand): CommandResult {
-    if (command.type === 'produce') return this.validateProduce(faction, command.kind);
+    if (command.type === 'produce') {
+      const kind = normalizeProductionKind(command.kind);
+      if (!kind) return { ok: false, reason: '无法生产该单位' };
+      return this.validateProduce(faction, kind);
+    }
     if (command.type === 'move') {
       if (!command.slots.some((slot) => this.ownsUnit(faction, slot.id))) {
         return { ok: false, reason: '不能移动这些单位' };
@@ -173,12 +185,20 @@ export class Simulation {
     return { ok: true };
   }
 
+  private allowedKinds(faction: Faction): ProductionKind[] {
+    return this.loadouts.get(faction) ?? sanitizeLoadout(undefined);
+  }
+
   private validateProduce(faction: Faction, kind: ProductionKind): CommandResult {
-    if (kind === 'infantry') {
+    if (!this.allowedKinds(faction).includes(kind)) {
+      return { ok: false, reason: '该单位未编入出战配置' };
+    }
+    const option = productionOption(kind);
+    if (option.requiresBarracks) {
       const alive = faction === Faction.Player ? this.playerBarracksAlive : this.enemyBarracksAlive;
       if (!alive) return { ok: false, reason: '兵营已被摧毁，无法生产步兵' };
     }
-    const cost = PRODUCTION_COSTS[kind];
+    const cost = option.cost;
     if (this.resourcesOf(faction) < cost) return { ok: false, reason: `资源不足（需要 ${cost}）` };
     if (this.countUnits(faction) >= MAX_UNITS_PER_FACTION) {
       return { ok: false, reason: '单位数量已达上限' };
@@ -188,7 +208,8 @@ export class Simulation {
 
   private apply(faction: Faction, command: ClientCommand): void {
     if (command.type === 'produce') {
-      this.applyProduce(faction, command.kind);
+      const kind = normalizeProductionKind(command.kind);
+      if (kind) this.applyProduce(faction, kind);
       return;
     }
     if (command.type === 'move') {
@@ -225,14 +246,17 @@ export class Simulation {
   }
 
   private applyProduce(faction: Faction, kind: ProductionKind): void {
-    const cost = PRODUCTION_COSTS[kind];
+    const cost = productionOption(kind).cost;
     if (faction === Faction.Player) this.playerResources -= cost;
     else this.enemyResources -= cost;
     const enemy = faction === Faction.Enemy;
     const defId = definitionIdForProduction(kind, enemy);
+    const air = getUnitDefinition(defId).targetDomain === 'air';
     const base = faction === Faction.Player ? { x: -33, z: 0 } : { x: 33, z: 0 };
-    const x = base.x + (this.rng.next() - 0.5) * 8;
-    const z = base.z + (this.rng.next() - 0.5) * 8;
+    const back = air ? (faction === Faction.Player ? -10 : 10) : 0;
+    const side = air ? (faction === Faction.Player ? 8 : -8) : 0;
+    const x = base.x + back + (this.rng.next() - 0.5) * 4;
+    const z = base.z + side + (this.rng.next() - 0.5) * 4;
     const yaw = faction === Faction.Player ? Math.PI / 2 : -Math.PI / 2;
     this.spawnUnit(defId, faction, x, z, yaw);
   }
@@ -331,6 +355,8 @@ function entitySnap(
   transform: { position: { x: number; y: number; z: number }; yaw: number },
   health: { current: number; max: number },
   targetId: number | null,
+  vx: number,
+  vz: number,
 ): SnapshotEntity {
   return {
     id,
@@ -341,6 +367,8 @@ function entitySnap(
     y: quant(transform.position.y),
     z: quant(transform.position.z),
     yaw: quant(transform.yaw),
+    vx: quant(vx),
+    vz: quant(vz),
     hp: Math.round(health.current),
     maxHp: health.max,
     targetId,

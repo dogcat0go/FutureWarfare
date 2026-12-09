@@ -1,5 +1,5 @@
 import type { Faction } from './math';
-import type { ProductionKind } from './constants';
+import { normalizeProductionKind, type ProductionKind } from './constants';
 
 export interface MoveSlot {
   id: number;
@@ -21,6 +21,9 @@ export interface SnapshotEntity {
   y: number;
   z: number;
   yaw: number;
+  /** 水平速度，供客户端在快照迟到时短时间外推。 */
+  vx: number;
+  vz: number;
   hp: number;
   maxHp: number;
   targetId: number | null;
@@ -54,7 +57,8 @@ export interface Snapshot {
 }
 
 export type ClientMessage =
-  | { t: 'join'; roomCode?: string; token?: string }
+  | { t: 'join'; roomCode?: string; token?: string; loadout?: ProductionKind[] }
+  | { t: 'loadout'; kinds: ProductionKind[] }
   | { t: 'command'; seq: number; command: ClientCommand }
   | { t: 'ping'; clientTime: number };
 
@@ -87,8 +91,9 @@ function isNum(n: unknown): n is number {
 export function parseCommand(raw: unknown): ClientCommand | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
-  if (o.type === 'produce' && (o.kind === 'tank' || o.kind === 'infantry' || o.kind === 'aircraft')) {
-    return { type: 'produce', kind: o.kind };
+  if (o.type === 'produce' && typeof o.kind === 'string') {
+    const kind = normalizeProductionKind(o.kind);
+    if (kind) return { type: 'produce', kind };
   }
   if (o.type === 'attack' && Array.isArray(o.entityIds) && isNum(o.targetId)) {
     const entityIds = o.entityIds.filter(isNum).slice(0, 64);

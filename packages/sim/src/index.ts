@@ -24,11 +24,16 @@ export {
   MIN_FLIGHT_TIME_SEC,
   MIN_SHELL_FLIGHT_TIME_SEC,
   MOVE_LIMIT,
+  DEFAULT_LOADOUT,
+  PRODUCTION_CATALOG,
   PRODUCTION_COSTS,
+  normalizeProductionKind,
+  productionOption,
+  sanitizeLoadout,
   RESOURCE_INCOME_PER_SEC,
   TERRAIN_SCALE,
 } from './constants';
-export type { ProductionKind } from './constants';
+export type { ProductionKind, ProductionOption } from './constants';
 
 export { sampleTerrainHeight } from './terrain';
 export { ECSWorld } from './ecs/ECSWorld';
@@ -85,6 +90,7 @@ export {
   ProjectileShape,
   TrajectoryType,
   getProjectileProfile,
+  landOnTerrain,
   sampleTrajectoryFraction,
   PROJECTILE_PROFILES,
 } from './data/projectiles';

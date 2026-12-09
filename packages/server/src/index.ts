@@ -88,7 +88,7 @@ class Room {
     return !this.player?.socket && !this.enemy?.socket && !this.player && !this.enemy;
   }
 
-  addSeat(which: 'player' | 'enemy', socket: WebSocket): Seat {
+  addSeat(which: 'player' | 'enemy', socket: WebSocket, loadout?: unknown): Seat {
     const seat: Seat = {
       faction: which === 'player' ? Faction.Player : Faction.Enemy,
       seat: which,
@@ -99,6 +99,7 @@ class Room {
     };
     if (which === 'player') this.player = seat;
     else this.enemy = seat;
+    this.sim.setLoadout(seat.faction, loadout);
     this.attach(seat, socket, false);
     this.maybeStart();
     return seat;
@@ -116,10 +117,17 @@ class Room {
     return null;
   }
 
-  bind(seat: Seat, socket: WebSocket): void {
+  bind(seat: Seat, socket: WebSocket, loadout?: unknown): void {
+    if (loadout !== undefined) this.sim.setLoadout(seat.faction, loadout);
     const rejoined = seat.disconnectedAt != null;
     this.attach(seat, socket, rejoined);
     this.maybeStart();
+  }
+
+  onLoadout(socket: WebSocket, kinds: unknown): void {
+    const seat = this.seatBySocket(socket);
+    if (!seat) return;
+    this.sim.setLoadout(seat.faction, kinds);
   }
 
   private attach(seat: Seat, socket: WebSocket, rejoined: boolean): void {
@@ -217,7 +225,7 @@ class RoomManager {
     return this.rooms.size;
   }
 
-  join(socket: WebSocket, roomCode?: string, token?: string): void {
+  join(socket: WebSocket, roomCode?: string, token?: string, loadout?: unknown): void {
     const code = roomCode?.trim().toUpperCase();
     if (token && code) {
       const room = this.rooms.get(code);
@@ -228,7 +236,7 @@ class RoomManager {
         return;
       }
       this.bindSocket(room, socket);
-      room.bind(seat, socket);
+      room.bind(seat, socket, loadout);
       return;
     }
 
@@ -237,7 +245,7 @@ class RoomManager {
       if (!room) {
         room = this.create(code);
         this.bindSocket(room, socket);
-        room.addSeat('player', socket);
+        room.addSeat('player', socket, loadout);
         return;
       }
       if (room.sim.phase !== 'waiting') {
@@ -246,8 +254,8 @@ class RoomManager {
         return;
       }
       this.bindSocket(room, socket);
-      if (!room.player) room.addSeat('player', socket);
-      else if (!room.enemy) room.addSeat('enemy', socket);
+      if (!room.player) room.addSeat('player', socket, loadout);
+      else if (!room.enemy) room.addSeat('enemy', socket, loadout);
       else {
         send(socket, { t: 'reject', reason: '房间已满' });
         socket.close();
@@ -258,13 +266,13 @@ class RoomManager {
     for (const room of this.rooms.values()) {
       if (room.sim.phase === 'waiting' && room.player?.socket && !room.enemy) {
         this.bindSocket(room, socket);
-        room.addSeat('enemy', socket);
+        room.addSeat('enemy', socket, loadout);
         return;
       }
     }
     const room = this.create(this.freshCode());
     this.bindSocket(room, socket);
-    room.addSeat('player', socket);
+    room.addSeat('player', socket, loadout);
   }
 
   private create(id: string): Room {
@@ -343,11 +351,12 @@ wss.on('connection', (socket) => {
       return;
     }
     if (message.t === 'join') {
-      manager.join(socket, message.roomCode, message.token);
+      manager.join(socket, message.roomCode, message.token, message.loadout);
       return;
     }
     const room = socketRoom.get(socket);
     if (!room) return;
+    if (message.t === 'loadout') room.onLoadout(socket, message.kinds);
     if (message.t === 'command') room.onCommand(socket, message.seq, message.command);
     if (message.t === 'ping') {
       send(socket, { t: 'pong', clientTime: message.clientTime, serverNow: Date.now(), tick: room.sim.tick });

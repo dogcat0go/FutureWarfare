@@ -35,10 +35,11 @@ export class WorldView {
       const previous = from.get(entity.id) ?? entity;
       const next = to.get(entity.id) ?? previous;
       const t = sample.alpha;
+      const extra = sample.extrapolateSec;
       this.upsert(entity, {
-        x: previous.x + (next.x - previous.x) * t,
+        x: previous.x + (next.x - previous.x) * t + entity.vx * extra,
         y: previous.y + (next.y - previous.y) * t,
-        z: previous.z + (next.z - previous.z) * t,
+        z: previous.z + (next.z - previous.z) * t + entity.vz * extra,
         yaw: lerpAngle(previous.yaw, next.yaw, t),
       });
     }

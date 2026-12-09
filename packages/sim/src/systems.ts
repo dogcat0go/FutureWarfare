@@ -20,7 +20,7 @@ import {
   isValidCombatTarget,
   resolveImpact,
 } from './combat';
-import { getProjectileProfile, ProjectileShape, TrajectoryType } from './data/projectiles';
+import { getProjectileProfile, landOnTerrain, ProjectileShape, TrajectoryType } from './data/projectiles';
 import { MIN_FLIGHT_TIME_SEC, MIN_SHELL_FLIGHT_TIME_SEC } from './constants';
 import type { SeededRng } from './rng';
 import type { SpatialGrid } from './spatial';
@@ -80,18 +80,20 @@ export class ProjectileBook {
     };
     const travel = Math.hypot(baseDir.x, baseDir.y, baseDir.z);
     const dir = applySpread(baseDir, args.weapon.spread, args.rng);
-    const impact: Vec3 = {
+    const aimed: Vec3 = {
       x: origin.x + dir.x * travel,
       y: origin.y + dir.y * travel,
       z: origin.z + dir.z * travel,
     };
+    const impact = landOnTerrain(profile, origin, aimed);
+    const flightDist = Math.hypot(impact.x - origin.x, impact.y - origin.y, impact.z - origin.z);
 
     let impactTick = args.tick;
     if (profile.trajectory !== TrajectoryType.Hitscan) {
       const minFlight = profile.shape === ProjectileShape.Shell
         ? MIN_SHELL_FLIGHT_TIME_SEC
         : MIN_FLIGHT_TIME_SEC;
-      const flight = Math.max(travel / Math.max(profile.speed, 0.001), minFlight);
+      const flight = Math.max(flightDist / Math.max(profile.speed, 0.001), minFlight);
       impactTick = args.tick + Math.max(1, Math.ceil(flight / args.dt));
     }
 
@@ -161,7 +163,13 @@ export function rebuildGrid(world: ECSWorld, grid: SpatialGrid): void {
   }
 }
 
-/** 双方单位在空闲时自动锁定最近的合法目标；建筑每 tick 重选。 */
+/**
+ * 双方规则相同。
+ * 空闲：在仇恨距离内锁定并会追击。
+ * 移动：目的地不变，只锁定武器射程内的敌人，路过时开火。
+ * 攻击：保持玩家指定的目标。
+ * 建筑每 tick 在射程内重选。
+ */
 export function autoTarget(world: ECSWorld, grid: SpatialGrid): void {
   for (const id of world.query('transform', 'combat', 'health', 'building')) {
     const health = world.getComponent(id, 'health')!;
@@ -174,19 +182,20 @@ export function autoTarget(world: ECSWorld, grid: SpatialGrid): void {
 
   for (const id of world.query('transform', 'combat', 'health', 'unit', 'orders')) {
     const orders = world.getComponent(id, 'orders')!;
-    if (orders.kind !== 'idle') continue;
+    if (orders.kind === 'attack') continue;
     const health = world.getComponent(id, 'health')!;
     if (health.isDead) continue;
     const unit = world.getComponent(id, 'unit')!;
     const combat = world.getComponent(id, 'combat')!;
     const transform = world.getComponent(id, 'transform')!;
+    const range = orders.kind === 'move' ? combat.weapon.range : unit.aggroRange;
     combat.targetId = nearestEnemy(
       world,
       grid,
       id,
       unit.faction,
       transform.position,
-      unit.aggroRange,
+      range,
       combat.weapon,
     );
   }
@@ -252,6 +261,32 @@ export function combatOrders(world: ECSWorld): void {
   }
 }
 
+/** 沿前进方向的坡度。超过兵种上限就停住，上坡时减速。空中单位不限制。 */
+function climbScale(
+  world: ECSWorld,
+  id: EntityId,
+  transform: import('./components').Transform,
+  movement: Movement,
+): number {
+  const unit = world.getComponent(id, 'unit');
+  if (!unit || unit.targetDomain === 'air' || movement.maxClimbSlope >= 10) return 1;
+  let dx = movement.velocity.x;
+  let dz = movement.velocity.z;
+  if (movement.moveTarget) {
+    dx = movement.moveTarget.x - transform.position.x;
+    dz = movement.moveTarget.z - transform.position.z;
+  }
+  const len = Math.hypot(dx, dz);
+  if (len < 0.08) return 1;
+  const step = 1;
+  const aheadX = transform.position.x + (dx / len) * step;
+  const aheadZ = transform.position.z + (dz / len) * step;
+  const slope = (sampleTerrainHeight(aheadX, aheadZ) - sampleTerrainHeight(transform.position.x, transform.position.z)) / step;
+  if (slope <= 0.02) return 1;
+  if (slope > movement.maxClimbSlope) return 0;
+  return 1 - (slope / movement.maxClimbSlope) * 0.55;
+}
+
 export function integrateMovement(world: ECSWorld, dt: number): void {
   for (const id of world.query('transform', 'movement')) {
     const transform = world.getComponent(id, 'transform')!;
@@ -269,6 +304,11 @@ export function integrateMovement(world: ECSWorld, dt: number): void {
     const speed = vec3Length(movement.velocity);
     if (speed > movement.maxSpeed) {
       movement.velocity = vec3Scale(movement.velocity, movement.maxSpeed / speed);
+    }
+    const climb = climbScale(world, id, transform, movement);
+    if (climb < 1) {
+      movement.velocity.x *= climb;
+      movement.velocity.z *= climb;
     }
 
     movement.angularVelocity += movement.angularAcceleration * dt;
@@ -368,9 +408,12 @@ export function fireWeapons(world: ECSWorld, tick: number, dt: number, rng: Seed
     if (dist > combat.weapon.range) continue;
     if (!canFire(combat, nowMs)) continue;
 
-    const dx = targetTransform.position.x - attackerTransform.position.x;
-    const dz = targetTransform.position.z - attackerTransform.position.z;
-    attackerTransform.yaw = normalizeAngle(Math.atan2(dx, dz));
+    const orders = world.getComponent(id, 'orders');
+    if (orders?.kind !== 'move') {
+      const dx = targetTransform.position.x - attackerTransform.position.x;
+      const dz = targetTransform.position.z - attackerTransform.position.z;
+      attackerTransform.yaw = normalizeAngle(Math.atan2(dx, dz));
+    }
     markFired(combat, nowMs);
     const spawn = book.launch({ world, attackerId: id, targetId, weapon: combat.weapon, tick, dt, rng });
     if (spawn) spawned.push(spawn);

@@ -1,4 +1,5 @@
 import type { Vec3 } from '../math';
+import { sampleTerrainHeight } from '../terrain';
 
 export enum TrajectoryType {
   Hitscan = 'hitscan',
@@ -152,4 +153,75 @@ export function sampleTrajectoryFraction(
     y: lerp(origin.y, target.y, t),
     z: lerp(origin.z, target.z, t),
   };
+}
+
+function groundAt(x: number, z: number): Vec3 {
+  return { x, y: sampleTerrainHeight(x, z), z };
+}
+
+/** 弹道中间点是否还在地表之上。终点本身贴地，不参与这次检查。 */
+function arcClearsTerrain(profile: ProjectileProfile, origin: Vec3, end: Vec3): boolean {
+  for (let i = 1; i < 16; i++) {
+    const point = sampleTrajectoryFraction(profile, origin, end, i / 16);
+    if (point.y < sampleTerrainHeight(point.x, point.z) - 0.05) return false;
+  }
+  return true;
+}
+
+/**
+ * 把瞄准点收到地形上。
+ * 炮弹沿抛物线落到瞄准的水平位置；如果中途埋进山坡，就停在还能飞过的最远落点。
+ * 直线和 hitscan 若先撞上地面，落点改到交点，否则仍是原瞄准点。
+ */
+export function landOnTerrain(profile: ProjectileProfile, origin: Vec3, aim: Vec3): Vec3 {
+  if (profile.trajectory !== TrajectoryType.Ballistic) {
+    const steps = 32;
+    let previous = origin;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const point = {
+        x: origin.x + (aim.x - origin.x) * t,
+        y: origin.y + (aim.y - origin.y) * t,
+        z: origin.z + (aim.z - origin.z) * t,
+      };
+      const ground = sampleTerrainHeight(point.x, point.z);
+      if (point.y <= ground) {
+        const prevGround = sampleTerrainHeight(previous.x, previous.z);
+        const above = previous.y - prevGround;
+        const below = ground - point.y;
+        const denom = above + below;
+        const u = denom > 1e-6 ? above / denom : 1;
+        const x = previous.x + (point.x - previous.x) * u;
+        const z = previous.z + (point.z - previous.z) * u;
+        return groundAt(x, z);
+      }
+      previous = point;
+    }
+    return aim;
+  }
+
+  const dx = aim.x - origin.x;
+  const dz = aim.z - origin.z;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.25) return groundAt(aim.x, aim.z);
+  const yaw = Math.atan2(dx, dz);
+  const at = (distance: number) => groundAt(
+    origin.x + Math.sin(yaw) * distance,
+    origin.z + Math.cos(yaw) * distance,
+  );
+  let best = at(0.25);
+  if (!arcClearsTerrain(profile, origin, best)) return best;
+  let lo = 0.25;
+  let hi = dist;
+  for (let n = 0; n < 10; n++) {
+    const mid = (lo + hi) / 2;
+    const end = at(mid);
+    if (arcClearsTerrain(profile, origin, end)) {
+      best = end;
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return best;
 }

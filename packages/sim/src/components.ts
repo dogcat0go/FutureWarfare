@@ -44,6 +44,8 @@ export interface Movement {
   maxAngularAcceleration: number;
   linearDamping: number;
   angularDamping: number;
+  /** 能爬的最大坡度，高差/水平距离。空中单位用很大的值。 */
+  maxClimbSlope: number;
   moveTarget: Vec3 | null;
   faceTarget: Vec3 | null;
 }
@@ -55,6 +57,7 @@ export interface MovementProfile {
   maxAngularAcceleration: number;
   linearDamping: number;
   angularDamping: number;
+  maxClimbSlope: number;
 }
 
 export interface Health {
@@ -129,6 +132,7 @@ export function createMovement(opts: MovementProfile): Movement {
     maxAngularAcceleration: opts.maxAngularAcceleration,
     linearDamping: opts.linearDamping,
     angularDamping: opts.angularDamping,
+    maxClimbSlope: opts.maxClimbSlope,
     moveTarget: null,
     faceTarget: null,
   };

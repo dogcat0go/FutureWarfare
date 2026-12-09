@@ -183,6 +183,57 @@
         opacity: 0.4;
         cursor: not-allowed;
       }
+      #production-buttons {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        justify-content: center;
+        max-width: min(920px, 70vw);
+      }
+      #production-buttons button {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        min-width: 92px;
+        line-height: 1.2;
+      }
+      #production-buttons .role {
+        font-size: 10px;
+        color: #8eb4de;
+      }
+      #production-buttons small {
+        color: #f0d060;
+      }
+      #loadout-toggle {
+        white-space: nowrap;
+      }
+      #loadout-panel {
+        position: fixed;
+        left: 50%;
+        bottom: 108px;
+        transform: translateX(-50%);
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 14px;
+        width: min(560px, calc(100% - 24px));
+        padding: 12px 14px;
+        background: rgba(12, 18, 28, 0.94);
+        border: 1px solid rgba(80, 130, 200, 0.45);
+        border-radius: 10px;
+        color: #d5e2f0;
+        font-size: 13px;
+        z-index: 70;
+      }
+      #loadout-panel.hidden { display: none; }
+      #loadout-panel .loadout-title {
+        width: 100%;
+        font-weight: 600;
+      }
+      #loadout-panel label {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
       #game-over-overlay {
         position: fixed;
         inset: 0;
@@ -244,10 +295,10 @@
     </div>
     <div id="production-panel">
       <span id="resource-display">资源: 200</span>
-      <button data-produce="tank">坦克 (100)</button>
-      <button data-produce="infantry">步兵 (30)</button>
-      <button data-produce="aircraft">战机 (150)</button>
+      <div id="production-buttons"></div>
+      <button id="loadout-toggle" type="button">出战</button>
     </div>
+    <div id="loadout-panel" class="hidden"></div>
     <div id="game-over-overlay">
       <div id="game-over-title">胜利！</div>
       <button id="game-restart-btn">重新开始</button>
@@ -256,7 +307,7 @@
       <div id="mode-badge" class="mode-badge">战略模式</div>
       <div class="controls">
         <div><kbd>左键拖拽</kbd> 框选 · <kbd>Shift</kbd> 追加</div>
-        <div><kbd>右键</kbd> 地面移动 · <kbd>右键敌人</kbd> 攻击</div>
+        <div><kbd>右键</kbd> 攻击移动 · <kbd>右键敌人</kbd> 追击</div>
         <div>下方面板生产单位</div>
         <div><kbd>中键拖拽</kbd> 平移 · <kbd>滚轮</kbd> 缩放</div>
         <div id="room-label">未加入房间</div>
