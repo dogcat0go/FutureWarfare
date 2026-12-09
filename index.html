@@ -44,9 +44,10 @@
         padding: 8px 14px;
         font-size: 13px;
       }
-      #hud .mode-badge.fps {
-        border-color: rgba(220, 100, 80, 0.6);
-        background: rgba(48, 20, 20, 0.85);
+      #room-label {
+        margin-top: 8px;
+        font-size: 12px;
+        color: #9ec2ef;
       }
       #hud .controls {
         background: rgba(20, 30, 48, 0.75);
@@ -73,7 +74,7 @@
       }
       #game-toast {
         position: fixed;
-        bottom: 24px;
+        bottom: 96px;
         left: 50%;
         transform: translateX(-50%) translateY(12px);
         padding: 10px 18px;
@@ -106,35 +107,42 @@
       #hud .controls.hidden {
         display: none;
       }
-      #fps-crosshair {
-        display: none;
-      }
-      #fps-hint {
+      #lobby {
         position: fixed;
-        bottom: 20px;
-        left: 50%;
-        transform: translateX(-50%);
-        padding: 6px 14px;
-        font-size: 12px;
-        color: rgba(220, 228, 236, 0.85);
-        background: rgba(16, 22, 32, 0.72);
-        border: 1px solid rgba(180, 90, 70, 0.35);
-        border-radius: 6px;
-        pointer-events: none;
-        opacity: 0;
-        transition: opacity 0.15s;
-        z-index: 50;
+        inset: 0;
+        z-index: 400;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(6, 10, 18, 0.82);
       }
-      #fps-hint.active {
-        opacity: 1;
+      #lobby.hidden { display: none; }
+      #lobby .card {
+        width: min(420px, calc(100% - 32px));
+        padding: 28px 24px;
+        border-radius: 12px;
+        background: rgba(16, 24, 36, 0.96);
+        border: 1px solid rgba(100, 150, 210, 0.4);
+        color: #e6eef8;
       }
-      #fps-hint kbd {
-        background: rgba(255, 255, 255, 0.1);
-        border-radius: 3px;
-        padding: 1px 5px;
-        font-family: inherit;
-        color: #e0e8f0;
+      #lobby h1 { font-size: 28px; margin-bottom: 8px; }
+      #lobby p { color: #9aabbd; font-size: 13px; line-height: 1.5; margin-bottom: 16px; }
+      #lobby button, #lobby input {
+        font: inherit;
+        border-radius: 8px;
+        border: 1px solid rgba(120, 160, 210, 0.45);
+        background: rgba(30, 50, 80, 0.9);
+        color: #e8f0f8;
+        padding: 10px 14px;
       }
+      #lobby .row { display: flex; gap: 8px; margin-top: 10px; }
+      #lobby input { flex: 1; text-transform: uppercase; }
+      #lobby button { cursor: pointer; }
+      #lobby button.primary {
+        width: 100%;
+        background: linear-gradient(135deg, #3a6ea5, #2a5080);
+      }
+      #lobby-status { min-height: 1.2em; margin-top: 12px; color: #f0d060; }
       #production-panel {
         position: fixed;
         bottom: 16px;
@@ -222,8 +230,18 @@
     <canvas id="game-canvas"></canvas>
     <div id="selection-box"></div>
     <div id="game-toast"></div>
-    <div id="fps-crosshair" aria-hidden="true"><span class="dot"></span></div>
-    <div id="fps-hint"><kbd>WASD</kbd> 移动 · <kbd>Shift</kbd> 冲刺 · 鼠标瞄准 · <kbd>左键</kbd> 射击 · <kbd>Ctrl+Alt+Space</kbd> 退出</div>
+    <div id="lobby">
+      <div class="card">
+        <h1>未来战争 1v1</h1>
+        <p>两人进入同一房间。先进入的是蓝方（西），后进入的是红方（东）。快速匹配会自动拼房，也可以把房间号发给对手。</p>
+        <button id="quick-match" class="primary">快速匹配</button>
+        <div class="row">
+          <input id="room-code" maxlength="6" placeholder="房间号" />
+          <button id="join-room">加入 / 创建</button>
+        </div>
+        <div id="lobby-status">选择匹配方式</div>
+      </div>
+    </div>
     <div id="production-panel">
       <span id="resource-display">资源: 200</span>
       <button data-produce="tank">坦克 (100)</button>
@@ -237,12 +255,11 @@
     <div id="hud">
       <div id="mode-badge" class="mode-badge">战略模式</div>
       <div class="controls">
-        <div><kbd>左键拖拽</kbd> 框选编队 · <kbd>Shift</kbd> 追加</div>
-        <div><kbd>右键</kbd> 地面移动 · <kbd>右键敌人/建筑</kbd> 攻击</div>
-        <div><kbd>空格</kbd> 暂停/继续 · 下方面板生产单位</div>
-        <div><kbd>中键拖拽</kbd> 平移视角 · <kbd>滚轮</kbd> 缩放</div>
-        <div><kbd>F</kbd> 接管选中单位 (FPS) · <kbd>Ctrl+Alt+Space</kbd> 退出 FPS</div>
-        <div><kbd>方向键</kbd> 平移视角 · FPS: <kbd>WASD</kbd> 移动</div>
+        <div><kbd>左键拖拽</kbd> 框选 · <kbd>Shift</kbd> 追加</div>
+        <div><kbd>右键</kbd> 地面移动 · <kbd>右键敌人</kbd> 攻击</div>
+        <div>下方面板生产单位</div>
+        <div><kbd>中键拖拽</kbd> 平移 · <kbd>滚轮</kbd> 缩放</div>
+        <div id="room-label">未加入房间</div>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

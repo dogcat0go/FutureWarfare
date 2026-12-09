@@ -1,0 +1,116 @@
+export {
+  Faction,
+  clamp,
+  lerpAngle,
+  normalizeAngle,
+  quant,
+  vec3,
+  vec3Distance,
+  vec3DistXZ,
+  vec3Length,
+  vec3Normalize,
+  vec3Scale,
+  vec3Sub,
+} from './math';
+export type { EntityId, Vec3 } from './math';
+
+export { SeededRng } from './rng';
+export {
+  DEFAULT_TICK_HZ,
+  DIRECT_HIT_PADDING,
+  INITIAL_RESOURCES,
+  INTERP_DELAY_MS,
+  MAX_UNITS_PER_FACTION,
+  MIN_FLIGHT_TIME_SEC,
+  MIN_SHELL_FLIGHT_TIME_SEC,
+  MOVE_LIMIT,
+  PRODUCTION_COSTS,
+  RESOURCE_INCOME_PER_SEC,
+  TERRAIN_SCALE,
+} from './constants';
+export type { ProductionKind } from './constants';
+
+export { sampleTerrainHeight } from './terrain';
+export { ECSWorld } from './ecs/ECSWorld';
+export {
+  DamageType,
+  applyAcceleration,
+  applyAngularAcceleration,
+  canFire,
+  createBuilding,
+  createCombat,
+  createHealth,
+  createMovement,
+  createTransform,
+  createUnit,
+  dampForDt,
+  forwardFromYaw,
+  markFired,
+  resetFrameAcceleration,
+} from './components';
+export type {
+  Building,
+  BuildingType,
+  Combat,
+  ComponentMap,
+  ComponentName,
+  Health,
+  Movement,
+  MovementProfile,
+  OrderKind,
+  Orders,
+  TargetDomain,
+  Transform,
+  Unit,
+  UnitCategory,
+  WeaponSpec,
+} from './components';
+
+export {
+  aimPoint,
+  applyCategoryDamageMultiplier,
+  applySpread,
+  canWeaponTargetDomain,
+  computeDamage,
+  directHitRadius,
+  getEntityFaction,
+  getTargetDomain,
+  getUnitCategory,
+  isValidCombatTarget,
+  resolveImpact,
+} from './combat';
+
+export {
+  ProjectileDelivery,
+  ProjectileShape,
+  TrajectoryType,
+  getProjectileProfile,
+  sampleTrajectoryFraction,
+  PROJECTILE_PROFILES,
+} from './data/projectiles';
+export type { ProjectileProfile } from './data/projectiles';
+
+export {
+  UNIT_DEFINITIONS,
+  definitionIdForProduction,
+  getUnitDefinition,
+  unitCapsuleHalfHeight,
+} from './data/units';
+export type { UnitDefinition } from './data/units';
+
+export { BUILDING_DEFINITIONS } from './data/buildings';
+export type { BuildingDefinition } from './data/buildings';
+
+export { SpatialGrid } from './spatial';
+export { Simulation } from './Simulation';
+export { parseCommand } from './protocol';
+export type {
+  ClientCommand,
+  ClientMessage,
+  CommandResult,
+  MoveSlot,
+  ProjectileSpawn,
+  ServerMessage,
+  Snapshot,
+  SnapshotEntity,
+} from './protocol';

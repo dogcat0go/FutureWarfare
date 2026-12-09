@@ -1,30 +1,15 @@
 import type { ECSWorld } from '../ecs/ECSWorld';
-import { GameModeType } from '../core/types';
-import {
-  fpsDisplayModelScale,
-  fpsShouldShowBody,
-} from '../core/FpsViewConfig';
 import { enableUnitHierarchy } from '../units/UnitModelLoader';
 import { AbstractMesh, type TransformNode } from '@babylonjs/core';
 
-export interface RenderSyncContext {
-  mode: GameModeType;
-  possessedId: number | null;
-}
-
-/**
- * 将 ECS Transform 同步到 Babylon 网格
- * - 朝向：逻辑 yaw + modelYawOffset（不再强制面向相机）
- * - FPS 被操控单位：可选显示缩小模型
- */
+/** 将视图 Transform 同步到 Babylon 网格。 */
 export class RenderSyncSystem {
-  update(world: ECSWorld, ctx: RenderSyncContext): void {
+  update(world: ECSWorld): void {
     const entities = world.query('transform', 'renderable', 'unit');
 
     for (const id of entities) {
       const transform = world.getComponent(id, 'transform')!;
       const renderable = world.getComponent(id, 'renderable')!;
-      const unit = world.getComponent(id, 'unit')!;
       const health = world.getComponent(id, 'health');
       const alive = !health?.isDead;
 
@@ -36,7 +21,7 @@ export class RenderSyncSystem {
       if (!root) continue;
 
       if (renderable.usesExternalModel) {
-        this.syncExternalModel(id, ctx, transform, renderable, alive);
+        this.syncExternalModel(transform, renderable, alive);
       } else {
         this.syncPlaceholder(root, transform, renderable, alive);
       }
@@ -52,23 +37,13 @@ export class RenderSyncSystem {
   }
 
   private syncExternalModel(
-    entityId: number,
-    ctx: RenderSyncContext,
     transform: import('../components/Transform').Transform,
     renderable: import('../components/Renderable').Renderable,
     alive: boolean,
   ): void {
     const root = renderable.root!;
-    const isFpsPossessed =
-      ctx.mode === GameModeType.FPS && entityId === ctx.possessedId && alive;
-
     root.rotationQuaternion = null;
     root.rotation.z = 0;
-
-    if (isFpsPossessed) {
-      this.applyFpsExternalModel(root, transform, renderable, alive);
-      return;
-    }
 
     if (!alive) {
       this.setHierarchyEnabled(root, false);
@@ -92,31 +67,6 @@ export class RenderSyncSystem {
     );
 
     this.setHierarchyAlpha(root, 1);
-  }
-
-  private applyFpsExternalModel(
-    root: TransformNode,
-    transform: import('../components/Transform').Transform,
-    renderable: import('../components/Renderable').Renderable,
-    alive: boolean,
-  ): void {
-    const showBody = fpsShouldShowBody();
-    this.setHierarchyEnabled(root, showBody && alive);
-    if (!showBody || !alive) return;
-
-    root.position.set(
-      transform.position.x,
-      this.meshWorldY(transform, renderable),
-      transform.position.z,
-    );
-    enableUnitHierarchy(root);
-    root.rotation.y = this.computeModelYaw(transform, renderable);
-    const s = fpsDisplayModelScale(renderable.rtsModelScale, renderable.fpsModelScale);
-    root.scaling.set(
-      renderable.baseModelScale.x * s,
-      renderable.baseModelScale.y * s,
-      renderable.baseModelScale.z * s,
-    );
   }
 
   private syncPlaceholder(
