@@ -25,6 +25,22 @@ export interface MatchSummary {
   kills: { player: number; enemy: number };
   losses: { player: number; enemy: number };
   produced: { player: number; enemy: number };
+  /** 终局时仍占着的矿点数。 */
+  pointsOwned: { player: number; enemy: number };
+  /** 本局从基地和矿点拿到的资源，含保底。 */
+  gathered: { player: number; enemy: number };
+}
+
+export type CapturePresence = 'none' | 'player' | 'enemy' | 'both';
+
+export interface CapturePointSnap {
+  id: number;
+  owner: Faction;
+  /** 当前进度条属于谁。中立表示条是空的。 */
+  holder: Faction;
+  presence: CapturePresence;
+  /** 0 到 1，线上量化成 0–255。 */
+  progress: number;
 }
 
 export interface SnapshotEntity {
@@ -63,6 +79,7 @@ export interface Snapshot {
   winner: Faction | null;
   resources: { player: number; enemy: number };
   barracks: { player: boolean; enemy: boolean };
+  points?: CapturePointSnap[];
   entities: SnapshotEntity[];
   projectiles: ProjectileSpawn[];
   events: ProjectileSpawn[];

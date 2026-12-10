@@ -18,7 +18,8 @@ import { NetClient, defaultWsUrl } from '../net/NetClient';
 import { WorldView } from '../view/WorldView';
 import { ProjectileView } from '../view/ProjectileView';
 import { OrderMarkers } from '../view/OrderMarkers';
-import { getUnitDefinition, planFormation, type MatchSummary, type ProductionKind, type Snapshot } from '@fw/sim';
+import { CapturePointView } from '../view/CapturePointView';
+import { CAPTURE_POINTS, RESOURCE_INCOME_PER_SEC, getUnitDefinition, planFormation, type MatchSummary, type ProductionKind, type Snapshot } from '@fw/sim';
 
 export class Game {
   readonly world = new ECSWorld();
@@ -42,6 +43,7 @@ export class Game {
   private view: WorldView;
   private projectiles: ProjectileView;
   private markers: OrderMarkers;
+  private capturePoints: CapturePointView;
   private hudBadge: HTMLElement;
   private lobby: HTMLElement;
   private lobbyStatus: HTMLElement;
@@ -72,6 +74,7 @@ export class Game {
     this.view = new WorldView(this.world, this.unitFactory, this.buildingFactory, this.selection);
     this.projectiles = new ProjectileView(this.sceneManager.scene, this.terrain);
     this.markers = new OrderMarkers(this.sceneManager.scene, this.terrain);
+    this.capturePoints = new CapturePointView(this.sceneManager.scene, this.terrain);
     this.hudBadge = document.getElementById('mode-badge')!;
     this.lobby = document.getElementById('lobby')!;
     this.lobbyStatus = document.getElementById('lobby-status')!;
@@ -203,6 +206,7 @@ export class Game {
         this.view.apply(sample, now);
         this.projectiles.sync(sample.state.events, sample.state.projectiles);
         this.projectiles.update(sample.renderTick, now);
+        this.capturePoints.sync(sample.state.points);
         this.maybeFocus(sample.state);
         this.updateOutcome(sample.state);
         this.updateHud(sample.state);
@@ -350,16 +354,27 @@ export class Game {
     const selected = this.selection.getAll().length;
     const seconds = Math.floor(snapshot.tick / snapshot.tickHz);
     const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-    this.hudBadge.textContent = `${phase} | ${clock} | 资源 ${Math.floor(resources)} | 选中 ${selected}`;
-    this.productionPanel.update(resources, barracks, snapshot.phase !== 'playing');
+    const income = incomePerSec(snapshot, mine);
+    const owned = (snapshot.points ?? []).filter((point) => point.owner === mine && point.progress >= 1).length;
+    this.hudBadge.textContent = `${phase} | ${clock} | +${income}/秒 | 矿 ${owned} | 选中 ${selected}`;
+    this.productionPanel.update(resources, barracks, snapshot.phase !== 'playing', income, owned);
   }
 
   dispose(): void {
     this.net.close();
     this.projectiles.dispose();
+    this.capturePoints.dispose();
     this.healthBars.dispose();
     this.rings.dispose();
     this.input.dispose();
     this.sceneManager.dispose();
   }
+}
+
+function incomePerSec(snapshot: Snapshot, seat: 'player' | 'enemy'): number {
+  let income = RESOURCE_INCOME_PER_SEC;
+  for (const point of snapshot.points ?? []) {
+    if (point.owner === seat && point.progress >= 1) income += CAPTURE_POINTS[point.id]?.income ?? 0;
+  }
+  return income;
 }

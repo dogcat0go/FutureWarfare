@@ -48,7 +48,17 @@ function fight(seed: number, left: AiDifficulty, right: AiDifficulty) {
   ];
   const tickMs: number[] = [];
   let aiMs = 0;
-  const limit = sim.tickHz * 240;
+  const curve: { t: number; playerPoints: number; enemyPoints: number; playerGathered: number; enemyGathered: number }[] = [];
+  const noteCurve = () => {
+    curve.push({
+      t: Math.round(sim.tick / sim.tickHz),
+      playerPoints: sim.points.filter((point) => point.owner === Faction.Player && point.progress >= 1).length,
+      enemyPoints: sim.points.filter((point) => point.owner === Faction.Enemy && point.progress >= 1).length,
+      playerGathered: Math.round(sim.gathered.player),
+      enemyGathered: Math.round(sim.gathered.enemy),
+    });
+  };
+  const limit = sim.tickHz * 16 * 60;
   while (sim.phase === 'playing' && sim.tick < limit) {
     if (sim.tick % 10 === 0) {
       const now = sim.tick * 50;
@@ -67,7 +77,9 @@ function fight(seed: number, left: AiDifficulty, right: AiDifficulty) {
     const t0 = performance.now();
     sim.step();
     tickMs.push(performance.now() - t0);
+    if (sim.tick % (sim.tickHz * 20) === 0) noteCurve();
   }
+  noteCurve();
   tickMs.sort((a, b) => a - b);
   const avg = tickMs.reduce((sum, n) => sum + n, 0) / tickMs.length;
   const p95 = tickMs[Math.floor(tickMs.length * 0.95)] ?? 0;
@@ -86,10 +98,13 @@ function fight(seed: number, left: AiDifficulty, right: AiDifficulty) {
     aiMs: Number(aiMs.toFixed(2)),
     produced: sim.summary().produced,
     kills: sim.summary().kills,
+    pointsOwned: sim.summary().pointsOwned,
+    gathered: sim.summary().gathered,
+    curve,
   };
 }
 
-const reports = [fight(11, 'normal', 'easy'), fight(29, 'normal', 'easy')];
+const reports = [fight(11, 'normal', 'easy'), fight(29, 'normal', 'easy'), fight(42, 'normal', 'easy')];
 console.log(JSON.stringify({ matches: reports }, null, 2));
 for (const report of reports) {
   if (report.phase !== 'finished' || !report.winner) {

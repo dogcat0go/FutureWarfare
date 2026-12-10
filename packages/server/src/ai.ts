@@ -1,7 +1,9 @@
 import {
+  CAPTURE_POINTS,
   Faction,
   MAX_UNITS_PER_FACTION,
   PRODUCTION_COSTS,
+  type CapturePointSnap,
   type ClientCommand,
   type Simulation,
 } from '@fw/sim';
@@ -23,8 +25,8 @@ interface Body {
 
 /**
  * 只返回和玩家相同的指令。调用方负责走校验和限速，这里不改仿真。
- * 简单：步兵凑一波再压向主基地，基地跟前才回头。
- * 普通：坦克和步兵混编，半队就进攻，优先打残血和靠近自家基地的目标。
+ * 简单：守自家矿点，人够了再压主基地。
+ * 普通：抢中间矿和近处争夺点，矿被抢就回援，家门口守住后再推基地。
  */
 export function planAi(sim: Simulation, faction: Faction, difficulty: AiDifficulty): ClientCommand[] {
   if (sim.phase !== 'playing') return [];
@@ -41,26 +43,130 @@ export function planAi(sim: Simulation, faction: Faction, difficulty: AiDifficul
     const produced = produce(own, resources, difficulty);
     if (produced) commands.push(produced);
   }
-  if (own.length === 0) return commands;
+  const ground = own.filter((unit) => unit.category !== 'aircraft');
+  if (ground.length === 0) return commands;
 
   const defendRadius = difficulty === 'easy' ? 22 : 36;
   const threat = nearest(foes.filter((unit) => dist(unit, ownHq) < defendRadius), ownHq);
   if (threat) {
-    commands.push({ type: 'attack', entityIds: own.map((unit) => unit.id), targetId: threat.id });
+    commands.push({ type: 'attack', entityIds: ground.map((unit) => unit.id), targetId: threat.id });
     return commands;
   }
 
-  const ready = own.length >= (difficulty === 'easy' ? 8 : 5);
-  if (!ready) return commands;
+  const pointOrders = captureOrders(sim, faction, difficulty, ground, foes);
+  for (const order of pointOrders) {
+    if (commands.length >= 3) break;
+    commands.push(order);
+  }
+  const tasked = new Set(pointOrders.flatMap((order) => (
+    order.type === 'move' || order.type === 'attackMove' ? order.unitIds : order.type === 'attack' ? order.entityIds : []
+  )));
+  const homesHeld = holdsHomes(sim, faction);
+  const ownsCenter = sim.points.some((point, index) => (
+    CAPTURE_POINTS[index]?.role === 'center' && point.owner === faction && point.progress >= 1
+  ));
+  const seconds = sim.tick / sim.tickHz;
+  const attackAt = difficulty === 'easy' ? 10 * 60 : 8 * 60;
+  const ready = homesHeld && ground.length >= 8 && (seconds >= attackAt || (difficulty === 'normal' && ownsCenter && seconds >= 5 * 60));
+  const push = own.filter((unit) => !tasked.has(unit.id));
+  if (!ready) {
+    const holdX = ownHq.x + (faction === Faction.Player ? 8 : -8);
+    const holding = push.filter((unit) => unit.category !== 'aircraft');
+    if (holding.length > 0 && !holding.every((unit) => near(unit, holdX, ownHq.z))) {
+      commands.push({ type: 'move', unitIds: holding.map((unit) => unit.id), x: holdX, z: ownHq.z });
+    }
+    return commands;
+  }
 
-  const target = pickTarget(own, foes, hq, ownHq, difficulty);
-  if (alreadyOn(own, target)) return commands;
+  if (push.length === 0) return commands;
+  const target = pickTarget(push, foes, hq, ownHq, difficulty);
+  if (alreadyOn(push, target)) return commands;
   if (target.kind === 'unit') {
-    commands.push({ type: 'attack', entityIds: own.map((unit) => unit.id), targetId: target.id });
+    commands.push({ type: 'attack', entityIds: push.map((unit) => unit.id), targetId: target.id });
   } else {
-    commands.push({ type: 'attackMove', unitIds: own.map((unit) => unit.id), x: target.x, z: target.z });
+    commands.push({ type: 'attackMove', unitIds: push.map((unit) => unit.id), x: target.x, z: target.z });
   }
   return commands;
+}
+
+function captureOrders(
+  sim: Simulation,
+  faction: Faction,
+  difficulty: AiDifficulty,
+  ground: Body[],
+  foes: Body[],
+): ClientCommand[] {
+  const mine = faction === Faction.Player ? Faction.Player : Faction.Enemy;
+  const sign = faction === Faction.Player ? -1 : 1;
+  const ranked = sim.points
+    .map((point, index) => ({ point, def: CAPTURE_POINTS[index] }))
+    .filter((item) => item.def && wantsPoint(item.def, item.point, mine, sign, difficulty))
+    .sort((a, b) => pointScore(a.def, a.point, mine) - pointScore(b.def, b.point, mine));
+  const orders: ClientCommand[] = [];
+  let cursor = 0;
+  for (const item of ranked.slice(0, 2)) {
+    const squad = ground.slice(cursor, cursor + 3);
+    cursor += 3;
+    if (squad.length === 0) break;
+    if (squad.every((unit) => near(unit, item.def.x, item.def.z))) continue;
+    const intruder = foes.find((unit) => unit.category !== 'aircraft' && Math.hypot(unit.x - item.def.x, unit.z - item.def.z) < 14);
+    if (intruder && (item.point.owner === mine || item.def.role === 'home')) {
+      orders.push({ type: 'attack', entityIds: squad.map((unit) => unit.id), targetId: intruder.id });
+      continue;
+    }
+    orders.push({
+      type: 'move',
+      unitIds: squad.map((unit) => unit.id),
+      x: item.def.x,
+      z: item.def.z,
+    });
+  }
+  return orders;
+}
+
+function wantsPoint(
+  def: { x: number; role: string },
+  point: CapturePointSnap,
+  mine: Faction,
+  sign: number,
+  difficulty: AiDifficulty,
+): boolean {
+  const ourHome = def.role === 'home' && Math.sign(def.x) === sign;
+  const nearMid = def.role === 'mid' && Math.sign(def.x) === sign;
+  const enemyHere = point.presence === 'both' || (point.presence !== 'none' && point.presence !== (mine === Faction.Player ? 'player' : 'enemy'));
+  if (ourHome && (point.owner !== mine || enemyHere)) return true;
+  if (difficulty === 'easy') return false;
+  if (enemyHere && point.owner === mine) return true;
+  if (def.role === 'center' && point.owner !== mine) return true;
+  if (nearMid && point.owner !== mine) return true;
+  return false;
+}
+
+function pointScore(
+  def: { role: string },
+  point: CapturePointSnap,
+  mine: Faction,
+): number {
+  const enemyHere = point.presence === 'both' || (mine === Faction.Player ? point.presence === 'enemy' : point.presence === 'player');
+  if (def.role === 'home' && enemyHere) return 0;
+  if (point.owner === mine && enemyHere) return 1;
+  if (def.role === 'home') return 2;
+  if (def.role === 'center') return 3;
+  return 4;
+}
+
+function holdsHomes(sim: Simulation, faction: Faction): boolean {
+  const sign = faction === Faction.Player ? -1 : 1;
+  return CAPTURE_POINTS.every((def, index) => {
+    if (def.role !== 'home' || Math.sign(def.x) !== sign) return true;
+    const point = sim.points[index];
+    return point?.owner === faction && point.progress >= 1;
+  });
+}
+
+function near(unit: Body, x: number, z: number): boolean {
+  if (unit.holdX == null || unit.holdZ == null) return false;
+  return Math.hypot(unit.holdX - x, unit.holdZ - z) < 6;
 }
 
 function produce(own: Body[], resources: number, difficulty: AiDifficulty): ClientCommand | null {
