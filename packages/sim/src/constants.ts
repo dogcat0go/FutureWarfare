@@ -14,7 +14,31 @@ export const INTERP_DELAY_MS = 100;
 export const DIRECT_HIT_PADDING = 0.35;
 
 export const INITIAL_RESOURCES = 200;
-export const RESOURCE_INCOME_PER_SEC = 8;
+/** 基地保底收入。矿点收入另加。 */
+export const RESOURCE_INCOME_PER_SEC = 3;
+export const CAPTURE_RADIUS = 9;
+/** 无人争夺时，从 0 涨到占满的秒数。 */
+export const CAPTURE_SECONDS = 9;
+
+export type CaptureRole = 'home' | 'mid' | 'center';
+
+/** 对称的 7 个占领点。家门口好守，正中收入最高。 */
+export const CAPTURE_POINTS: readonly {
+  id: number;
+  x: number;
+  z: number;
+  income: number;
+  role: CaptureRole;
+}[] = [
+  // 离开两边主基地的射程，避免站在矿上就能拆家。
+  { id: 0, x: -26, z: 20, income: 2, role: 'home' },
+  { id: 1, x: -26, z: -20, income: 2, role: 'home' },
+  { id: 2, x: -16, z: 62, income: 3, role: 'mid' },
+  { id: 3, x: 0, z: 74, income: 5, role: 'center' },
+  { id: 4, x: 16, z: 62, income: 3, role: 'mid' },
+  { id: 5, x: 26, z: 20, income: 2, role: 'home' },
+  { id: 6, x: 26, z: -20, income: 2, role: 'home' },
+];
 export const MAX_UNITS_PER_FACTION = 60;
 export const MOVE_LIMIT = 160;
 /** 每个座位每秒最多接受的指令数。一条群组移动只算一次。 */

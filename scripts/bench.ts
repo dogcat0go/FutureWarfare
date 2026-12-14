@@ -4,6 +4,7 @@ import {
   CommandLog,
   Faction,
   ProjectileShape,
+  CAPTURE_POINTS,
   Simulation,
   createCombat,
   createHealth,
@@ -610,4 +611,33 @@ assert(maxBytes > 200 && maxBytes < 256_000, `快照大小异常: ${maxBytes}`);
   assert(fightReport.lagFixed.rejected === 0, '交战快照在确认延迟下也应能解码');
   console.log(JSON.stringify({ fight: fightReport }, null, 2));
   assert(fightAvg < 8, `60 对 60 交战 tick 过慢: ${fightAvg.toFixed(2)}ms`);
+}
+
+{
+  const sim = new Simulation(5);
+  sim.setupMatch();
+  sim.startMatch();
+  const captor = byDef(sim, 'infantry')[0];
+  parkOthers(sim, [captor]);
+  const center = CAPTURE_POINTS.find((point) => point.role === 'center')!;
+  sim.submit(Faction.Player, { type: 'move', unitIds: [captor], x: center.x, z: center.z });
+  const snaps: Snapshot[] = [];
+  for (let i = 0; i < sim.tickHz * 55; i++) {
+    sim.step();
+    if (sim.tick % 2 === 0) snaps.push(sim.snapshot());
+  }
+  const owned = sim.points.find((point) => point.id === center.id);
+  assert(owned?.owner === Faction.Player && owned.progress >= 1, '步兵应占下中央矿');
+  const live = wireUnderAckLag(snaps, 'immediate');
+  const frozen = wireUnderAckLag(snaps.map((snap) => ({ ...snap, points: snaps[0].points })), 'immediate');
+  const extra = live.bytesPerSec - frozen.bytesPerSec;
+  console.log(JSON.stringify({
+    points: {
+      seconds: snaps.length / 10,
+      withCaptureBytesPerSec: live.bytesPerSec,
+      frozenPointsBytesPerSec: frozen.bytesPerSec,
+      extraBytesPerSec: extra,
+    },
+  }, null, 2));
+  assert(extra < 800, `矿点同步增加过多: ${extra} 字节/秒`);
 }

@@ -23,8 +23,8 @@ export class ProductionPanel {
     this.onProduce = handler;
   }
 
-  update(resources: number, barracksAlive: boolean, paused: boolean): void {
-    this.resourceEl.textContent = `资源: ${Math.floor(resources)}`;
+  update(resources: number, barracksAlive: boolean, paused: boolean, incomePerSec = 0, ownedPoints = 0): void {
+    this.resourceEl.textContent = `资源 ${Math.floor(resources)}  +${incomePerSec}/秒  矿 ${ownedPoints}`;
     this.root.classList.toggle('paused', paused);
 
     const infantryBtn = this.root.querySelector<HTMLButtonElement>('[data-produce="infantry"]');

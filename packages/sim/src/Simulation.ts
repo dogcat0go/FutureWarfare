@@ -2,6 +2,9 @@ import { ECSWorld } from './ecs/ECSWorld';
 import { Faction, clamp, quant } from './math';
 import { SeededRng } from './rng';
 import {
+  CAPTURE_POINTS,
+  CAPTURE_RADIUS,
+  CAPTURE_SECONDS,
   DEFAULT_TICK_HZ,
   INITIAL_RESOURCES,
   MAX_UNITS_PER_FACTION,
@@ -36,7 +39,7 @@ import {
   setMovePoint,
   toSpawn,
 } from './systems';
-import type { ClientCommand, CommandResult, EndReason, MatchSummary, ProjectileSpawn, Snapshot, SnapshotEntity } from './protocol';
+import type { CapturePointSnap, CapturePresence, ClientCommand, CommandResult, EndReason, MatchSummary, ProjectileSpawn, Snapshot, SnapshotEntity } from './protocol';
 import { canWeaponTargetDomain, getEntityFaction, getTargetDomain } from './combat';
 
 /**
@@ -57,6 +60,14 @@ export class Simulation {
   readonly kills = { player: 0, enemy: 0 };
   readonly losses = { player: 0, enemy: 0 };
   readonly produced = { player: 0, enemy: 0 };
+  readonly gathered = { player: 0, enemy: 0 };
+  readonly points: CapturePointSnap[] = CAPTURE_POINTS.map((def) => ({
+    id: def.id,
+    owner: Faction.Neutral,
+    holder: Faction.Neutral,
+    presence: 'none' as CapturePresence,
+    progress: 0,
+  }));
   playerResources = INITIAL_RESOURCES;
   enemyResources = INITIAL_RESOURCES;
   playerBarracksAlive = true;
@@ -109,7 +120,22 @@ export class Simulation {
       kills: { ...this.kills },
       losses: { ...this.losses },
       produced: { ...this.produced },
+      pointsOwned: {
+        player: this.points.filter((point) => point.owner === Faction.Player).length,
+        enemy: this.points.filter((point) => point.owner === Faction.Enemy).length,
+      },
+      gathered: {
+        player: Math.round(this.gathered.player),
+        enemy: Math.round(this.gathered.enemy),
+      },
     };
+  }
+
+  incomePerSec(faction: Faction): number {
+    const bonus = this.points.reduce((sum, point) => (
+      point.owner === faction && point.progress >= 1 ? sum + (CAPTURE_POINTS[point.id]?.income ?? 0) : sum
+    ), 0);
+    return RESOURCE_INCOME_PER_SEC + bonus;
   }
 
   /** 断线超时等非指令原因判负。已经结束则不变。 */
@@ -131,10 +157,9 @@ export class Simulation {
   step(): void {
     if (this.phase !== 'playing') return;
     this.tick += 1;
-    this.playerResources += RESOURCE_INCOME_PER_SEC * this.dt;
-    this.enemyResources += RESOURCE_INCOME_PER_SEC * this.dt;
-
     rebuildGrid(this.world, this.grid);
+    this.updatePoints();
+    this.payIncome();
     autoTarget(this.world, this.grid);
     attackMoveThink(this.world, this.grid);
     combatOrders(this.world);
@@ -173,6 +198,7 @@ export class Simulation {
         enemy: quant(this.enemyResources),
       },
       barracks: { player: this.playerBarracksAlive, enemy: this.enemyBarracksAlive },
+      points: this.points.map((point) => ({ ...point })),
       entities,
       projectiles: this.book.items.map(toSpawn).map(quantizeSpawn),
       events: this.recentSpawns.map(quantizeSpawn),
@@ -450,6 +476,60 @@ export class Simulation {
     }
     if (alive.player === 0 && alive.enemy > 0) this.finish(Faction.Enemy, 'wipe');
     else if (alive.enemy === 0 && alive.player > 0) this.finish(Faction.Player, 'wipe');
+  }
+
+  private payIncome(): void {
+    const player = this.incomePerSec(Faction.Player) * this.dt;
+    const enemy = this.incomePerSec(Faction.Enemy) * this.dt;
+    this.playerResources += player;
+    this.enemyResources += enemy;
+    this.gathered.player += player;
+    this.gathered.enemy += enemy;
+  }
+
+  private updatePoints(): void {
+    const present = this.pointPresence();
+    const step = this.dt / CAPTURE_SECONDS;
+    for (let i = 0; i < this.points.length; i++) {
+      const point = this.points[i];
+      const here = present[i];
+      point.presence = here;
+      if (here === 'both' || here === 'none') continue;
+      const side = here === 'player' ? Faction.Player : Faction.Enemy;
+      if (point.holder !== Faction.Neutral && point.holder !== side && point.progress > 0) {
+        point.progress = Math.max(0, point.progress - step);
+        if (point.progress > 0) continue;
+        point.holder = Faction.Neutral;
+        point.owner = Faction.Neutral;
+      }
+      point.holder = side;
+      point.progress = Math.min(1, point.progress + step);
+      if (point.progress >= 1) point.owner = side;
+    }
+  }
+
+  private pointPresence(): CapturePresence[] {
+    const flags = CAPTURE_POINTS.map(() => ({ player: false, enemy: false }));
+    for (const id of this.world.query('unit', 'transform', 'health')) {
+      const unit = this.world.getComponent(id, 'unit')!;
+      const health = this.world.getComponent(id, 'health')!;
+      if (health.isDead || unit.targetDomain === 'air') continue;
+      const transform = this.world.getComponent(id, 'transform')!;
+      for (let i = 0; i < CAPTURE_POINTS.length; i++) {
+        const def = CAPTURE_POINTS[i];
+        const dx = transform.position.x - def.x;
+        const dz = transform.position.z - def.z;
+        if (dx * dx + dz * dz > CAPTURE_RADIUS * CAPTURE_RADIUS) continue;
+        if (unit.faction === Faction.Player) flags[i].player = true;
+        else if (unit.faction === Faction.Enemy) flags[i].enemy = true;
+      }
+    }
+    return flags.map((flag) => {
+      if (flag.player && flag.enemy) return 'both';
+      if (flag.player) return 'player';
+      if (flag.enemy) return 'enemy';
+      return 'none';
+    });
   }
 
   private pruneSpawns(): void {

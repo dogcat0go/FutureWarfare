@@ -34,7 +34,7 @@ export class GameOverOverlay {
     const seconds = summary.seconds;
     const min = Math.floor(seconds / 60);
     const sec = String(seconds % 60).padStart(2, '0');
-    this.statsEl.textContent = `${reasonText(summary.reason)} · 用时 ${min}:${sec} · 击杀 ${summary.kills[seat]} · 损失 ${summary.losses[seat]} · 生产 ${summary.produced[seat]}`;
+    this.statsEl.textContent = `${reasonText(summary.reason)} · 用时 ${min}:${sec} · 击杀 ${summary.kills[seat]} · 损失 ${summary.losses[seat]} · 生产 ${summary.produced[seat]} · 占点 ${summary.pointsOwned[seat]} · 采集 ${summary.gathered[seat]}`;
     this.root.classList.add('visible');
   }
 

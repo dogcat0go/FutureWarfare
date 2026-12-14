@@ -1,5 +1,5 @@
 import { Faction } from './math';
-import type { ProjectileSpawn, Snapshot, SnapshotEntity } from './protocol';
+import type { CapturePointSnap, CapturePresence, ProjectileSpawn, Snapshot, SnapshotEntity } from './protocol';
 
 /** 位置量化到 0.05m，角度 256 档。增量相对客户端已确认的那一帧。 */
 const POS_SCALE = 20;
@@ -259,6 +259,7 @@ export function encodeKeyframe(snap: Snapshot): Uint8Array {
   w.u32(snap.tick >>> 0);
   writeHeader(w, snap);
   const entities = snap.entities.map(quantEntity).sort((a, b) => a.id - b.id);
+  writePoints(w, snap.points ?? [], null);
   w.u16(entities.length);
   for (const ent of entities) writeEntity(w, ent, M_ALL);
   w.u16(0);
@@ -273,6 +274,7 @@ export function encodeDelta(base: Snapshot, next: Snapshot): Uint8Array {
   w.u32(next.tick >>> 0);
   w.u32(base.tick >>> 0);
   writeHeader(w, next);
+  writePoints(w, next.points ?? [], base.points ?? []);
   const prev = new Map(base.entities.map((entity) => [entity.id, quantEntity(entity)]));
   const changed: { ent: QEnt; mask: number }[] = [];
   const seen = new Set<number>();
@@ -326,7 +328,7 @@ export function decodePacket(buf: Uint8Array, baseline: Snapshot | null): Decode
   const type = r.u8();
   if (type === KEYFRAME) {
     const tick = r.u32();
-    const snapshot = readBody(r, emptySnap(tick));
+    const snapshot = readBody(r, emptySnap(tick), true);
     if (!snapshot || r.failed) return null;
     snapshot.tick = tick;
     return { snapshot, keyframe: true, baseTick: tick };
@@ -335,7 +337,7 @@ export function decodePacket(buf: Uint8Array, baseline: Snapshot | null): Decode
   const tick = r.u32();
   const baseTick = r.u32();
   if (baseTick !== baseline.tick) return null;
-  const snapshot = readBody(r, cloneSnap(baseline));
+  const snapshot = readBody(r, cloneSnap(baseline), false);
   if (!snapshot || r.failed) return null;
   snapshot.tick = tick;
   return { snapshot, keyframe: false, baseTick };
@@ -349,6 +351,7 @@ function emptySnap(tick: number): Snapshot {
     winner: null,
     resources: { player: 0, enemy: 0 },
     barracks: { player: false, enemy: false },
+    points: [],
     entities: [],
     projectiles: [],
     events: [],
@@ -360,13 +363,88 @@ function cloneSnap(snap: Snapshot): Snapshot {
     ...snap,
     resources: { ...snap.resources },
     barracks: { ...snap.barracks },
+    points: (snap.points ?? []).map((point) => ({ ...point })),
     entities: snap.entities.map((entity) => ({ ...entity })),
     projectiles: [],
     events: [],
   };
 }
 
-function readBody(r: Reader, snap: Snapshot): Snapshot | null {
+function sideCode(side: Faction): number {
+  if (side === Faction.Player) return 1;
+  if (side === Faction.Enemy) return 2;
+  return 0;
+}
+
+function sideFrom(code: number): Faction {
+  if (code === 1) return Faction.Player;
+  if (code === 2) return Faction.Enemy;
+  return Faction.Neutral;
+}
+
+function presenceCode(presence: CapturePresence): number {
+  if (presence === 'player') return 1;
+  if (presence === 'enemy') return 2;
+  if (presence === 'both') return 3;
+  return 0;
+}
+
+function presenceFrom(code: number): CapturePresence {
+  if (code === 1) return 'player';
+  if (code === 2) return 'enemy';
+  if (code === 3) return 'both';
+  return 'none';
+}
+
+function progressByte(progress: number): number {
+  return Math.max(0, Math.min(255, Math.round(progress * 255)));
+}
+
+function samePoint(a: CapturePointSnap | undefined, b: CapturePointSnap | undefined): boolean {
+  if (!a || !b) return false;
+  return sideCode(a.owner) === sideCode(b.owner)
+    && sideCode(a.holder) === sideCode(b.holder)
+    && presenceCode(a.presence) === presenceCode(b.presence)
+    && progressByte(a.progress) === progressByte(b.progress);
+}
+
+function writePoint(w: Writer, point: CapturePointSnap): void {
+  w.u8(point.id);
+  const pack = (sideCode(point.owner) << 4) | (sideCode(point.holder) << 2) | presenceCode(point.presence);
+  w.u8(pack);
+  w.u8(progressByte(point.progress));
+}
+
+function writePoints(w: Writer, points: CapturePointSnap[], base: CapturePointSnap[] | null): void {
+  const list = base
+    ? points.filter((point) => !samePoint(point, base[point.id]))
+    : points;
+  w.u8(list.length);
+  for (const point of list) writePoint(w, point);
+}
+
+function readPoints(r: Reader, snap: Snapshot, replace: boolean): boolean {
+  const count = r.u8();
+  if (count > 32) return false;
+  if (replace || !snap.points) snap.points = [];
+  for (let i = 0; i < count; i++) {
+    const id = r.u8();
+    const pack = r.u8();
+    const progress = r.u8() / 255;
+    const point: CapturePointSnap = {
+      id,
+      owner: sideFrom((pack >> 4) & 3),
+      holder: sideFrom((pack >> 2) & 3),
+      presence: presenceFrom(pack & 3),
+      progress,
+    };
+    if (replace) snap.points.push(point);
+    else snap.points[id] = point;
+  }
+  return true;
+}
+
+function readBody(r: Reader, snap: Snapshot, replacePoints: boolean): Snapshot | null {
   snap.tickHz = r.u8() || 20;
   const phase = r.u8();
   snap.phase = phase === 1 ? 'playing' : phase === 2 ? 'finished' : 'waiting';
@@ -375,6 +453,7 @@ function readBody(r: Reader, snap: Snapshot): Snapshot | null {
   snap.resources = { player: r.u16(), enemy: r.u16() };
   const flags = r.u8();
   snap.barracks = { player: (flags & 1) !== 0, enemy: (flags & 2) !== 0 };
+  if (!readPoints(r, snap, replacePoints) || r.failed) return null;
   const byId = new Map(snap.entities.map((entity) => [entity.id, entity]));
   const count = r.u16();
   if (count > 4096) return null;

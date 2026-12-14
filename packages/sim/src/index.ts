@@ -27,10 +27,13 @@ export {
   MIN_SHELL_FLIGHT_TIME_SEC,
   MOVE_LIMIT,
   PRODUCTION_COSTS,
+  CAPTURE_POINTS,
+  CAPTURE_RADIUS,
+  CAPTURE_SECONDS,
   RESOURCE_INCOME_PER_SEC,
   TERRAIN_SCALE,
 } from './constants';
-export type { ProductionKind } from './constants';
+export type { CaptureRole, ProductionKind } from './constants';
 
 export { sampleTerrainHeight } from './terrain';
 export { ECSWorld } from './ecs/ECSWorld';
@@ -117,6 +120,8 @@ export { SnapshotBuffer } from './snapshotBuffer';
 export type { PacketStatus } from './snapshotBuffer';
 export { parseCommand, readClientTick, readSeq } from './protocol';
 export type {
+  CapturePointSnap,
+  CapturePresence,
   ClientCommand,
   ClientMessage,
   CommandResult,

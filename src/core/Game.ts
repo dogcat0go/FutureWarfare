@@ -18,7 +18,27 @@ import { NetClient, defaultWsUrl } from '../net/NetClient';
 import { WorldView } from '../view/WorldView';
 import { ProjectileView } from '../view/ProjectileView';
 import { OrderMarkers } from '../view/OrderMarkers';
-import { getUnitDefinition, planFormation, type MatchSummary, type ProductionKind, type Snapshot } from '@fw/sim';
+import { CapturePointView } from '../view/CapturePointView';
+import { SceneInstrumentation } from '@babylonjs/core';
+import {
+  CAPTURE_POINTS,
+  RESOURCE_INCOME_PER_SEC,
+  Simulation,
+  createCombat,
+  createHealth,
+  createMovement,
+  createOrders,
+  createTransform,
+  createUnit,
+  getUnitDefinition,
+  planFormation,
+  type ClientCommand,
+  sampleTerrainHeight,
+  unitCapsuleHalfHeight,
+  type MatchSummary,
+  type ProductionKind,
+  type Snapshot,
+} from '@fw/sim';
 
 export class Game {
   readonly world = new ECSWorld();
@@ -42,6 +62,7 @@ export class Game {
   private view: WorldView;
   private projectiles: ProjectileView;
   private markers: OrderMarkers;
+  private capturePoints: CapturePointView;
   private hudBadge: HTMLElement;
   private lobby: HTMLElement;
   private lobbyStatus: HTMLElement;
@@ -55,6 +76,7 @@ export class Game {
   private queueSince = 0;
   private summary: MatchSummary | null = null;
   private surrenderArmed = 0;
+  private crowdSim: Simulation | null = null;
   private fillAiButton: HTMLButtonElement;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -72,6 +94,7 @@ export class Game {
     this.view = new WorldView(this.world, this.unitFactory, this.buildingFactory, this.selection);
     this.projectiles = new ProjectileView(this.sceneManager.scene, this.terrain);
     this.markers = new OrderMarkers(this.sceneManager.scene, this.terrain);
+    this.capturePoints = new CapturePointView(this.sceneManager.scene, this.terrain);
     this.hudBadge = document.getElementById('mode-badge')!;
     this.lobby = document.getElementById('lobby')!;
     this.lobbyStatus = document.getElementById('lobby-status')!;
@@ -96,14 +119,12 @@ export class Game {
     this.rtsMode.onStop = (ids) => {
       this.view.dropOrder(ids);
       this.markers.hideMove();
-      const seq = this.net.sendCommand({ type: 'stop', unitIds: ids });
-      this.commandUnits.set(seq, ids);
+      this.dispatch({ type: 'stop', unitIds: ids }, ids);
     };
     this.rtsMode.onAttack = (entityIds, targetId) => {
       this.view.dropOrder(entityIds);
       this.markers.showAttack(targetId);
-      const seq = this.net.sendCommand({ type: 'attack', entityIds, targetId });
-      this.commandUnits.set(seq, entityIds);
+      this.dispatch({ type: 'attack', entityIds, targetId }, entityIds);
     };
 
     this.productionPanel.setProduceHandler((kind) => this.produce(kind));
@@ -203,6 +224,7 @@ export class Game {
         this.view.apply(sample, now);
         this.projectiles.sync(sample.state.events, sample.state.projectiles);
         this.projectiles.update(sample.renderTick, now);
+        this.capturePoints.sync(sample.state.points);
         this.maybeFocus(sample.state);
         this.updateOutcome(sample.state);
         this.updateHud(sample.state);
@@ -216,6 +238,144 @@ export class Game {
       this.chunkManager.updateLoadedChunks(focus.x, focus.z);
       this.input.endFrame();
       this.sceneManager.render();
+    });
+  }
+
+  /** 本地把 60 对 60 的交战画出来，并记下绘制耗时。打开 /?crowd=1 。 */
+  startCrowd(): void {
+    if (this.running) return;
+    this.running = true;
+    this.focused = true;
+    this.lobby.classList.add('hidden');
+    this.roomLabel.textContent = '60 对 60 交战。左键框选蓝方，右键地面移动';
+    const sim = new Simulation(7);
+    this.crowdSim = sim;
+    sim.setupMatch();
+    sim.startMatch();
+    for (const faction of [Faction.Player, Faction.Enemy]) {
+      const have = sim.world.query('unit').filter((id) => sim.world.getComponent(id, 'unit')!.faction === faction).length;
+      const sign = faction === Faction.Player ? -1 : 1;
+      for (let i = have; i < 60; i++) {
+        const def = getUnitDefinition(faction === Faction.Enemy ? 'enemy_infantry' : 'infantry');
+        const x = sign * (8 + (i % 10) * 2.2);
+        const z = -10 + Math.floor(i / 10) * 2.2;
+        const id = sim.world.createEntity();
+        const capsule = unitCapsuleHalfHeight(def.radius, def.heightScale);
+        const weapon = { ...def.weapon, damageMultipliers: def.weapon.damageMultipliers ? { ...def.weapon.damageMultipliers } : undefined };
+        sim.world.addComponent(id, 'transform', createTransform(x, sampleTerrainHeight(x, z) + capsule, z, faction === Faction.Player ? Math.PI / 2 : -Math.PI / 2));
+        sim.world.addComponent(id, 'movement', createMovement(def.movement));
+        sim.world.addComponent(id, 'health', createHealth(def.health, def.armor));
+        sim.world.addComponent(id, 'combat', createCombat(weapon));
+        sim.world.addComponent(id, 'unit', createUnit(def.id, def.displayName, faction, def.radius, def.mass, capsule, def.category, def.targetDomain, def.flightAltitude, def.aggroRange));
+        sim.world.addComponent(id, 'orders', createOrders());
+      }
+    }
+    const alive = (faction: Faction) => sim.world.query('unit', 'health').filter((id) => {
+      const unit = sim.world.getComponent(id, 'unit')!;
+      const health = sim.world.getComponent(id, 'health')!;
+      return unit.faction === faction && !health.isDead;
+    });
+    sim.submit(Faction.Player, { type: 'attackMove', unitIds: alive(Faction.Player), x: 10, z: 0 });
+    sim.submit(Faction.Enemy, { type: 'attackMove', unitIds: alive(Faction.Enemy), x: -10, z: 0 });
+    this.latest = sim.snapshot();
+    this.interp.push(this.latest);
+    this.sceneManager.resetRTSView(0, -2, this.terrain.getSurfaceHeight(0, -2));
+    this.sceneManager.rtsCamera.radius = 96;
+
+    const instrumentation = new SceneInstrumentation(this.sceneManager.scene);
+    instrumentation.captureFrameTime = true;
+    const renderMs: number[] = [];
+    const viewMs: number[] = [];
+    const simMs: number[] = [];
+    const frameMs: number[] = [];
+    let drawCalls = 0;
+    let meshes = 0;
+    let units = 0;
+    let shots = 0;
+    let acc = 0;
+    let last = performance.now();
+    const warmupUntil = last + 2000;
+    const measureUntil = warmupUntil + 8000;
+    let reported = false;
+
+    this.sceneManager.engine.runRenderLoop(() => {
+      const now = performance.now();
+      const frameStart = now;
+      acc += Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const simStarted = performance.now();
+      while (acc >= 0.05 && sim.phase === 'playing') {
+        sim.step();
+        acc -= 0.05;
+        if (sim.tick % 2 === 0) {
+          this.latest = sim.snapshot();
+          this.interp.push(this.latest);
+        }
+      }
+      const simCost = performance.now() - simStarted;
+      const sample = this.interp.sample(now);
+      const viewStarted = performance.now();
+      if (sample) {
+        this.view.apply(sample, now);
+        this.projectiles.sync(sample.state.events, sample.state.projectiles);
+        this.projectiles.update(sample.renderTick, now);
+        this.capturePoints.sync(sample.state.points);
+        this.productionPanel.update(
+          sample.state.resources.player,
+          sample.state.barracks.player,
+          false,
+          incomePerSec(sample.state, 'player'),
+          (sample.state.points ?? []).filter((point) => point.owner === 'player' && point.progress >= 1).length,
+        );
+        units = sample.state.entities.filter((entity) => entity.kind === 'unit' && entity.hp > 0).length;
+        shots = sample.state.projectiles.length;
+      }
+      this.rtsMode.update();
+      this.markers.update(this.world);
+      this.renderSync.update(this.world);
+      this.healthBars.update(this.world);
+      this.rings.update(this.world);
+      const focus = this.sceneManager.getCameraFocus();
+      this.chunkManager.updateLoadedChunks(focus.x, focus.z);
+      this.input.endFrame();
+      const viewCost = performance.now() - viewStarted;
+      const renderStarted = performance.now();
+      this.sceneManager.render();
+      const renderCost = performance.now() - renderStarted;
+      drawCalls = instrumentation.drawCallsCounter.current;
+      meshes = this.sceneManager.scene.getActiveMeshes().length;
+      const whole = performance.now() - frameStart;
+      if (now >= warmupUntil && now < measureUntil) {
+        renderMs.push(renderCost);
+        viewMs.push(viewCost);
+        simMs.push(simCost);
+        frameMs.push(whole);
+      }
+      const fps = frameMs.length ? Math.round(1000 / (frameMs.reduce((sum, n) => sum + n, 0) / frameMs.length)) : Math.round(1000 / Math.max(whole, 1));
+      this.hudBadge.textContent = `60对60 | ${fps} 帧/秒 | 绘制 ${renderCost.toFixed(1)} ms | 调用 ${drawCalls} | 网格 ${meshes} | 单位 ${units} | 弹 ${shots}`;
+      if (!reported && now >= measureUntil && frameMs.length > 0) {
+        reported = true;
+        const avg = (list: number[]) => list.reduce((sum, n) => sum + n, 0) / list.length;
+        const p95 = (list: number[]) => [...list].sort((a, b) => a - b)[Math.floor(list.length * 0.95)];
+        const report = {
+          seconds: 8,
+          frames: frameMs.length,
+          fps: Math.round(1000 / avg(frameMs)),
+          frameAvgMs: Number(avg(frameMs).toFixed(2)),
+          frameP95Ms: Number(p95(frameMs).toFixed(2)),
+          renderAvgMs: Number(avg(renderMs).toFixed(2)),
+          renderP95Ms: Number(p95(renderMs).toFixed(2)),
+          viewAvgMs: Number(avg(viewMs).toFixed(2)),
+          simAvgMs: Number(avg(simMs).toFixed(2)),
+          drawCalls,
+          meshes,
+          units,
+          projectiles: shots,
+        };
+        (window as unknown as { __crowdReport?: typeof report }).__crowdReport = report;
+        this.roomLabel.textContent = `8秒均值 ${report.fps}帧/秒，整帧 ${report.frameAvgMs}ms（绘制 ${report.renderAvgMs} / 视图 ${report.viewAvgMs} / 模拟 ${report.simAvgMs}），绘制调用 ${report.drawCalls}，网格 ${report.meshes}`;
+        console.log(JSON.stringify(report));
+      }
     });
   }
 
@@ -236,14 +396,27 @@ export class Game {
     }
     if (attackMove) this.markers.showAttackMove(x, z);
     else this.markers.showMove(x, z);
-    const seq = this.net.sendCommand({
+    this.dispatch({
       type: attackMove ? 'attackMove' : 'move',
       unitIds: ids,
       x,
       z,
       queue,
-    });
-    this.commandUnits.set(seq, ids);
+    }, ids);
+  }
+
+  private dispatch(command: ClientCommand, ids: number[]): boolean {
+    if (!this.crowdSim) {
+      const seq = this.net.sendCommand(command);
+      this.commandUnits.set(seq, ids);
+      return true;
+    }
+    const result = this.crowdSim.submit(Faction.Player, command);
+    if (!result.ok) {
+      if (ids.length) this.view.dropOrder(ids);
+      this.toast.error(result.reason ?? '指令被拒绝');
+    }
+    return result.ok;
   }
 
   private startAi(difficulty: 'easy' | 'normal'): void {
@@ -264,7 +437,7 @@ export class Game {
       return;
     }
     this.surrenderArmed = 0;
-    this.net.sendCommand({ type: 'surrender' });
+    this.dispatch({ type: 'surrender' }, []);
   }
 
   private rematch(): void {
@@ -309,7 +482,7 @@ export class Game {
 
   private produce(kind: ProductionKind): void {
     if (!this.latest || this.latest.phase !== 'playing') return;
-    this.net.sendCommand({ type: 'produce', kind });
+    this.dispatch({ type: 'produce', kind }, []);
   }
 
   private maybeFocus(snapshot: Snapshot): void {
@@ -350,16 +523,27 @@ export class Game {
     const selected = this.selection.getAll().length;
     const seconds = Math.floor(snapshot.tick / snapshot.tickHz);
     const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-    this.hudBadge.textContent = `${phase} | ${clock} | 资源 ${Math.floor(resources)} | 选中 ${selected}`;
-    this.productionPanel.update(resources, barracks, snapshot.phase !== 'playing');
+    const income = incomePerSec(snapshot, mine);
+    const owned = (snapshot.points ?? []).filter((point) => point.owner === mine && point.progress >= 1).length;
+    this.hudBadge.textContent = `${phase} | ${clock} | +${income}/秒 | 矿 ${owned} | 选中 ${selected}`;
+    this.productionPanel.update(resources, barracks, snapshot.phase !== 'playing', income, owned);
   }
 
   dispose(): void {
     this.net.close();
     this.projectiles.dispose();
+    this.capturePoints.dispose();
     this.healthBars.dispose();
     this.rings.dispose();
     this.input.dispose();
     this.sceneManager.dispose();
   }
+}
+
+function incomePerSec(snapshot: Snapshot, seat: 'player' | 'enemy'): number {
+  let income = RESOURCE_INCOME_PER_SEC;
+  for (const point of snapshot.points ?? []) {
+    if (point.owner === seat && point.progress >= 1) income += CAPTURE_POINTS[point.id]?.income ?? 0;
+  }
+  return income;
 }
