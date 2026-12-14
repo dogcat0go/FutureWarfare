@@ -8,7 +8,8 @@ const toast = new GameToast();
 const game = new Game(canvas);
 
 try {
-  game.start();
+  if (new URLSearchParams(location.search).has('crowd')) game.startCrowd();
+  else game.start();
 } catch (err) {
   console.error('[main] 启动失败:', err);
   toast.error('启动失败，请查看控制台');

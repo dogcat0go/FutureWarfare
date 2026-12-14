@@ -19,7 +19,25 @@ import { WorldView } from '../view/WorldView';
 import { ProjectileView } from '../view/ProjectileView';
 import { OrderMarkers } from '../view/OrderMarkers';
 import { CapturePointView } from '../view/CapturePointView';
-import { CAPTURE_POINTS, RESOURCE_INCOME_PER_SEC, getUnitDefinition, planFormation, type MatchSummary, type ProductionKind, type Snapshot } from '@fw/sim';
+import { SceneInstrumentation } from '@babylonjs/core';
+import {
+  CAPTURE_POINTS,
+  RESOURCE_INCOME_PER_SEC,
+  Simulation,
+  createCombat,
+  createHealth,
+  createMovement,
+  createOrders,
+  createTransform,
+  createUnit,
+  getUnitDefinition,
+  planFormation,
+  sampleTerrainHeight,
+  unitCapsuleHalfHeight,
+  type MatchSummary,
+  type ProductionKind,
+  type Snapshot,
+} from '@fw/sim';
 
 export class Game {
   readonly world = new ECSWorld();
@@ -220,6 +238,141 @@ export class Game {
       this.chunkManager.updateLoadedChunks(focus.x, focus.z);
       this.input.endFrame();
       this.sceneManager.render();
+    });
+  }
+
+  /** 本地把 60 对 60 的交战画出来，并记下绘制耗时。打开 /?crowd=1 。 */
+  startCrowd(): void {
+    if (this.running) return;
+    this.running = true;
+    this.focused = true;
+    this.lobby.classList.add('hidden');
+    this.roomLabel.textContent = '60 对 60 交战，正在测量渲染';
+    const sim = new Simulation(7);
+    sim.setupMatch();
+    sim.startMatch();
+    for (const faction of [Faction.Player, Faction.Enemy]) {
+      const have = sim.world.query('unit').filter((id) => sim.world.getComponent(id, 'unit')!.faction === faction).length;
+      const sign = faction === Faction.Player ? -1 : 1;
+      for (let i = have; i < 60; i++) {
+        const def = getUnitDefinition(faction === Faction.Enemy ? 'enemy_infantry' : 'infantry');
+        const x = sign * (8 + (i % 10) * 2.2);
+        const z = -10 + Math.floor(i / 10) * 2.2;
+        const id = sim.world.createEntity();
+        const capsule = unitCapsuleHalfHeight(def.radius, def.heightScale);
+        const weapon = { ...def.weapon, damageMultipliers: def.weapon.damageMultipliers ? { ...def.weapon.damageMultipliers } : undefined };
+        sim.world.addComponent(id, 'transform', createTransform(x, sampleTerrainHeight(x, z) + capsule, z, faction === Faction.Player ? Math.PI / 2 : -Math.PI / 2));
+        sim.world.addComponent(id, 'movement', createMovement(def.movement));
+        sim.world.addComponent(id, 'health', createHealth(def.health, def.armor));
+        sim.world.addComponent(id, 'combat', createCombat(weapon));
+        sim.world.addComponent(id, 'unit', createUnit(def.id, def.displayName, faction, def.radius, def.mass, capsule, def.category, def.targetDomain, def.flightAltitude, def.aggroRange));
+        sim.world.addComponent(id, 'orders', createOrders());
+      }
+    }
+    const alive = (faction: Faction) => sim.world.query('unit', 'health').filter((id) => {
+      const unit = sim.world.getComponent(id, 'unit')!;
+      const health = sim.world.getComponent(id, 'health')!;
+      return unit.faction === faction && !health.isDead;
+    });
+    sim.submit(Faction.Player, { type: 'attackMove', unitIds: alive(Faction.Player), x: 10, z: 0 });
+    sim.submit(Faction.Enemy, { type: 'attackMove', unitIds: alive(Faction.Enemy), x: -10, z: 0 });
+    this.latest = sim.snapshot();
+    this.interp.push(this.latest);
+    this.sceneManager.resetRTSView(0, -2, this.terrain.getSurfaceHeight(0, -2));
+    this.sceneManager.rtsCamera.radius = 96;
+
+    const instrumentation = new SceneInstrumentation(this.sceneManager.scene);
+    instrumentation.captureFrameTime = true;
+    const renderMs: number[] = [];
+    const viewMs: number[] = [];
+    const simMs: number[] = [];
+    const frameMs: number[] = [];
+    let drawCalls = 0;
+    let meshes = 0;
+    let units = 0;
+    let shots = 0;
+    let acc = 0;
+    let last = performance.now();
+    const warmupUntil = last + 2000;
+    const measureUntil = warmupUntil + 8000;
+    let reported = false;
+
+    this.sceneManager.engine.runRenderLoop(() => {
+      const now = performance.now();
+      const frameStart = now;
+      acc += Math.min(0.1, (now - last) / 1000);
+      last = now;
+      const simStarted = performance.now();
+      while (acc >= 0.05 && sim.phase === 'playing') {
+        sim.step();
+        acc -= 0.05;
+        if (sim.tick % 2 === 0) {
+          this.latest = sim.snapshot();
+          this.interp.push(this.latest);
+        }
+      }
+      const simCost = performance.now() - simStarted;
+      const sample = this.interp.sample(now);
+      const viewStarted = performance.now();
+      if (sample) {
+        this.view.apply(sample, now);
+        this.projectiles.sync(sample.state.events, sample.state.projectiles);
+        this.projectiles.update(sample.renderTick, now);
+        this.capturePoints.sync(sample.state.points);
+        this.productionPanel.update(
+          sample.state.resources.player,
+          sample.state.barracks.player,
+          false,
+          incomePerSec(sample.state, 'player'),
+          (sample.state.points ?? []).filter((point) => point.owner === 'player' && point.progress >= 1).length,
+        );
+        units = sample.state.entities.filter((entity) => entity.kind === 'unit' && entity.hp > 0).length;
+        shots = sample.state.projectiles.length;
+      }
+      this.renderSync.update(this.world);
+      this.healthBars.update(this.world);
+      this.rings.update(this.world);
+      const focus = this.sceneManager.getCameraFocus();
+      this.chunkManager.updateLoadedChunks(focus.x, focus.z);
+      this.input.endFrame();
+      const viewCost = performance.now() - viewStarted;
+      const renderStarted = performance.now();
+      this.sceneManager.render();
+      const renderCost = performance.now() - renderStarted;
+      drawCalls = instrumentation.drawCallsCounter.current;
+      meshes = this.sceneManager.scene.getActiveMeshes().length;
+      const whole = performance.now() - frameStart;
+      if (now >= warmupUntil && now < measureUntil) {
+        renderMs.push(renderCost);
+        viewMs.push(viewCost);
+        simMs.push(simCost);
+        frameMs.push(whole);
+      }
+      const fps = frameMs.length ? Math.round(1000 / (frameMs.reduce((sum, n) => sum + n, 0) / frameMs.length)) : Math.round(1000 / Math.max(whole, 1));
+      this.hudBadge.textContent = `60对60 | ${fps} 帧/秒 | 绘制 ${renderCost.toFixed(1)} ms | 调用 ${drawCalls} | 网格 ${meshes} | 单位 ${units} | 弹 ${shots}`;
+      if (!reported && now >= measureUntil && frameMs.length > 0) {
+        reported = true;
+        const avg = (list: number[]) => list.reduce((sum, n) => sum + n, 0) / list.length;
+        const p95 = (list: number[]) => [...list].sort((a, b) => a - b)[Math.floor(list.length * 0.95)];
+        const report = {
+          seconds: 8,
+          frames: frameMs.length,
+          fps: Math.round(1000 / avg(frameMs)),
+          frameAvgMs: Number(avg(frameMs).toFixed(2)),
+          frameP95Ms: Number(p95(frameMs).toFixed(2)),
+          renderAvgMs: Number(avg(renderMs).toFixed(2)),
+          renderP95Ms: Number(p95(renderMs).toFixed(2)),
+          viewAvgMs: Number(avg(viewMs).toFixed(2)),
+          simAvgMs: Number(avg(simMs).toFixed(2)),
+          drawCalls,
+          meshes,
+          units,
+          projectiles: shots,
+        };
+        (window as unknown as { __crowdReport?: typeof report }).__crowdReport = report;
+        this.roomLabel.textContent = `8秒均值 ${report.fps}帧/秒，整帧 ${report.frameAvgMs}ms（绘制 ${report.renderAvgMs} / 视图 ${report.viewAvgMs} / 模拟 ${report.simAvgMs}），绘制调用 ${report.drawCalls}，网格 ${report.meshes}`;
+        console.log(JSON.stringify(report));
+      }
     });
   }
 
