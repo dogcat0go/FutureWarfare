@@ -32,6 +32,7 @@ import {
   createUnit,
   getUnitDefinition,
   planFormation,
+  type ClientCommand,
   sampleTerrainHeight,
   unitCapsuleHalfHeight,
   type MatchSummary,
@@ -75,6 +76,7 @@ export class Game {
   private queueSince = 0;
   private summary: MatchSummary | null = null;
   private surrenderArmed = 0;
+  private crowdSim: Simulation | null = null;
   private fillAiButton: HTMLButtonElement;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -117,14 +119,12 @@ export class Game {
     this.rtsMode.onStop = (ids) => {
       this.view.dropOrder(ids);
       this.markers.hideMove();
-      const seq = this.net.sendCommand({ type: 'stop', unitIds: ids });
-      this.commandUnits.set(seq, ids);
+      this.dispatch({ type: 'stop', unitIds: ids }, ids);
     };
     this.rtsMode.onAttack = (entityIds, targetId) => {
       this.view.dropOrder(entityIds);
       this.markers.showAttack(targetId);
-      const seq = this.net.sendCommand({ type: 'attack', entityIds, targetId });
-      this.commandUnits.set(seq, entityIds);
+      this.dispatch({ type: 'attack', entityIds, targetId }, entityIds);
     };
 
     this.productionPanel.setProduceHandler((kind) => this.produce(kind));
@@ -247,8 +247,9 @@ export class Game {
     this.running = true;
     this.focused = true;
     this.lobby.classList.add('hidden');
-    this.roomLabel.textContent = '60 对 60 交战，正在测量渲染';
+    this.roomLabel.textContent = '60 对 60 交战。左键框选蓝方，右键地面移动';
     const sim = new Simulation(7);
+    this.crowdSim = sim;
     sim.setupMatch();
     sim.startMatch();
     for (const faction of [Faction.Player, Faction.Enemy]) {
@@ -329,6 +330,8 @@ export class Game {
         units = sample.state.entities.filter((entity) => entity.kind === 'unit' && entity.hp > 0).length;
         shots = sample.state.projectiles.length;
       }
+      this.rtsMode.update();
+      this.markers.update(this.world);
       this.renderSync.update(this.world);
       this.healthBars.update(this.world);
       this.rings.update(this.world);
@@ -393,14 +396,27 @@ export class Game {
     }
     if (attackMove) this.markers.showAttackMove(x, z);
     else this.markers.showMove(x, z);
-    const seq = this.net.sendCommand({
+    this.dispatch({
       type: attackMove ? 'attackMove' : 'move',
       unitIds: ids,
       x,
       z,
       queue,
-    });
-    this.commandUnits.set(seq, ids);
+    }, ids);
+  }
+
+  private dispatch(command: ClientCommand, ids: number[]): boolean {
+    if (!this.crowdSim) {
+      const seq = this.net.sendCommand(command);
+      this.commandUnits.set(seq, ids);
+      return true;
+    }
+    const result = this.crowdSim.submit(Faction.Player, command);
+    if (!result.ok) {
+      if (ids.length) this.view.dropOrder(ids);
+      this.toast.error(result.reason ?? '指令被拒绝');
+    }
+    return result.ok;
   }
 
   private startAi(difficulty: 'easy' | 'normal'): void {
@@ -421,7 +437,7 @@ export class Game {
       return;
     }
     this.surrenderArmed = 0;
-    this.net.sendCommand({ type: 'surrender' });
+    this.dispatch({ type: 'surrender' }, []);
   }
 
   private rematch(): void {
@@ -466,7 +482,7 @@ export class Game {
 
   private produce(kind: ProductionKind): void {
     if (!this.latest || this.latest.phase !== 'playing') return;
-    this.net.sendCommand({ type: 'produce', kind });
+    this.dispatch({ type: 'produce', kind }, []);
   }
 
   private maybeFocus(snapshot: Snapshot): void {
