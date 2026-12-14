@@ -36,7 +36,7 @@ import {
   setMovePoint,
   toSpawn,
 } from './systems';
-import type { ClientCommand, CommandResult, ProjectileSpawn, Snapshot, SnapshotEntity } from './protocol';
+import type { ClientCommand, CommandResult, EndReason, MatchSummary, ProjectileSpawn, Snapshot, SnapshotEntity } from './protocol';
 import { canWeaponTargetDomain, getEntityFaction, getTargetDomain } from './combat';
 
 /**
@@ -51,6 +51,12 @@ export class Simulation {
   tick = 0;
   phase: Snapshot['phase'] = 'waiting';
   winner: Faction | null = null;
+  endReason: EndReason | null = null;
+  /** 结束时的 tick。进行中为 0。 */
+  matchTicks = 0;
+  readonly kills = { player: 0, enemy: 0 };
+  readonly losses = { player: 0, enemy: 0 };
+  readonly produced = { player: 0, enemy: 0 };
   playerResources = INITIAL_RESOURCES;
   enemyResources = INITIAL_RESOURCES;
   playerBarracksAlive = true;
@@ -92,6 +98,25 @@ export class Simulation {
 
   startMatch(): void {
     if (this.phase === 'waiting') this.phase = 'playing';
+  }
+
+  summary(): MatchSummary {
+    const ticks = this.matchTicks || this.tick;
+    return {
+      winner: this.winner,
+      reason: this.endReason,
+      seconds: Math.round(ticks / this.tickHz),
+      kills: { ...this.kills },
+      losses: { ...this.losses },
+      produced: { ...this.produced },
+    };
+  }
+
+  /** 断线超时等非指令原因判负。已经结束则不变。 */
+  forfeit(faction: Faction, reason: EndReason): void {
+    if (this.phase !== 'playing') return;
+    const winner = faction === Faction.Player ? Faction.Enemy : Faction.Player;
+    this.finish(winner, reason);
   }
 
   submit(faction: Faction, command: ClientCommand): CommandResult {
@@ -155,6 +180,7 @@ export class Simulation {
   }
 
   private validate(faction: Faction, command: ClientCommand): CommandResult {
+    if (command.type === 'surrender') return { ok: true };
     if (command.type === 'produce') return this.validateProduce(faction, command.kind);
     if (command.type === 'move' || command.type === 'attackMove' || command.type === 'stop') {
       if (!command.unitIds.some((id) => this.ownsUnit(faction, id))) {
@@ -193,6 +219,10 @@ export class Simulation {
   }
 
   private apply(faction: Faction, command: ClientCommand): void {
+    if (command.type === 'surrender') {
+      this.forfeit(faction, 'surrender');
+      return;
+    }
     if (command.type === 'produce') {
       this.applyProduce(faction, command.kind);
       return;
@@ -302,8 +332,13 @@ export class Simulation {
 
   private applyProduce(faction: Faction, kind: ProductionKind): void {
     const cost = PRODUCTION_COSTS[kind];
-    if (faction === Faction.Player) this.playerResources -= cost;
-    else this.enemyResources -= cost;
+    if (faction === Faction.Player) {
+      this.playerResources -= cost;
+      this.produced.player += 1;
+    } else {
+      this.enemyResources -= cost;
+      this.produced.enemy += 1;
+    }
     const enemy = faction === Faction.Enemy;
     const defId = definitionIdForProduction(kind, enemy);
     const base = faction === Faction.Player ? { x: -33, z: 0 } : { x: 33, z: 0 };
@@ -369,9 +404,11 @@ export class Simulation {
       const health = this.world.getComponent(id, 'health')!;
       if (!health.isDead) continue;
       const building = this.world.getComponent(id, 'building');
+      const unit = this.world.getComponent(id, 'unit');
+      const victim = building?.faction ?? unit?.faction;
+      if (victim === Faction.Player || victim === Faction.Enemy) this.noteDeath(victim);
       if (building?.type === 'hq' && this.phase === 'playing') {
-        this.winner = building.faction === Faction.Player ? Faction.Enemy : Faction.Player;
-        this.phase = 'finished';
+        this.finish(building.faction === Faction.Player ? Faction.Enemy : Faction.Player, 'hq');
       }
       if (building?.type === 'barracks') {
         if (id === this.playerBarracksId) this.playerBarracksAlive = false;
@@ -380,6 +417,39 @@ export class Simulation {
       doomed.push(id);
     }
     for (const id of doomed) this.world.destroyEntity(id);
+    if (this.phase === 'playing') this.maybeWipe();
+  }
+
+  private finish(winner: Faction, reason: EndReason): void {
+    if (this.phase !== 'playing') return;
+    this.winner = winner;
+    this.endReason = reason;
+    this.matchTicks = this.tick;
+    this.phase = 'finished';
+  }
+
+  private noteDeath(victim: Faction): void {
+    if (victim === Faction.Player) {
+      this.losses.player += 1;
+      this.kills.enemy += 1;
+    } else {
+      this.losses.enemy += 1;
+      this.kills.player += 1;
+    }
+  }
+
+  private maybeWipe(): void {
+    const alive = { player: 0, enemy: 0 };
+    for (const id of this.world.query('health')) {
+      const health = this.world.getComponent(id, 'health')!;
+      if (health.isDead) continue;
+      const faction = this.world.getComponent(id, 'unit')?.faction
+        ?? this.world.getComponent(id, 'building')?.faction;
+      if (faction === Faction.Player) alive.player += 1;
+      else if (faction === Faction.Enemy) alive.enemy += 1;
+    }
+    if (alive.player === 0 && alive.enemy > 0) this.finish(Faction.Enemy, 'wipe');
+    else if (alive.enemy === 0 && alive.player > 0) this.finish(Faction.Player, 'wipe');
   }
 
   private pruneSpawns(): void {

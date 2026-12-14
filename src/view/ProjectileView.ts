@@ -152,6 +152,14 @@ export class ProjectileView {
     return mesh;
   }
 
+  reset(): void {
+    for (const shot of this.shots.values()) shot.mesh.dispose(false, true);
+    for (const boom of this.booms) boom.mesh.dispose(false, true);
+    this.shots.clear();
+    this.booms = [];
+    this.done.clear();
+  }
+
   dispose(): void {
     for (const shot of this.shots.values()) shot.mesh.dispose(false, true);
     for (const boom of this.booms) boom.mesh.dispose(false, true);

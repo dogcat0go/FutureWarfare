@@ -14,6 +14,7 @@ import {
   type ServerMessage,
   type Snapshot,
 } from '@fw/sim';
+import { planAi, type AiDifficulty } from './ai';
 
 const PORT = Number(process.env.PORT ?? 2567);
 const TICK_HZ = Number(process.env.TICK_HZ ?? 20);
@@ -60,6 +61,9 @@ interface Seat {
   log: CommandLog;
   nextSeq: number;
   held: Map<number, { clientTick: number; raw: unknown; at: number }>;
+  bot: boolean;
+  difficulty: AiDifficulty | null;
+  aiNext: number;
 }
 
 /**
@@ -80,6 +84,9 @@ class Room {
   private readonly snapshotEvery: number;
   private history = new Map<number, Snapshot>();
   private historyOrder: number[] = [];
+  private summarized = false;
+  tickMsTotal = 0;
+  tickSamples = 0;
 
   constructor(
     readonly id: string,
@@ -99,12 +106,19 @@ class Room {
     while (now >= this.nextAt && steps < 5) {
       if (this.sim.phase === 'playing') {
         try {
+          const t0 = performance.now();
           this.sim.step();
+          this.tickMsTotal += performance.now() - t0;
+          this.tickSamples += 1;
         } catch (err) {
           console.error(`[room ${this.id}] tick failed`, err);
         }
+        this.maybeAi(now);
       }
-      if (this.sim.phase === 'finished' && this.endedAt == null) this.endedAt = Date.now();
+      if (this.sim.phase === 'finished' && this.endedAt == null) {
+        this.endedAt = Date.now();
+        this.sendSummary();
+      }
       this.pulse += 1;
       if (this.pulse % this.snapshotEvery === 0) this.broadcastSnapshot();
       this.expireSeats();
@@ -140,12 +154,44 @@ class Room {
       log: new CommandLog(),
       nextSeq: 1,
       held: new Map(),
+      bot: false,
+      difficulty: null,
+      aiNext: 0,
     };
     if (which === 'player') this.player = seat;
     else this.enemy = seat;
     this.attach(seat, socket, false);
     this.maybeStart();
     return seat;
+  }
+
+  addBot(difficulty: AiDifficulty): Seat {
+    const seat: Seat = {
+      faction: Faction.Enemy,
+      seat: 'enemy',
+      token: '',
+      socket: null,
+      disconnectedAt: null,
+      abandon: false,
+      ackedTick: -1,
+      wantKeyframe: false,
+      log: new CommandLog(),
+      nextSeq: 1,
+      held: new Map(),
+      bot: true,
+      difficulty,
+      aiNext: 0,
+    };
+    this.enemy = seat;
+    this.maybeStart();
+    return seat;
+  }
+
+  fillAi(socket: WebSocket, difficulty: AiDifficulty): void {
+    const seat = this.seatBySocket(socket);
+    if (!seat || seat.seat !== 'player' || this.sim.phase !== 'waiting') return;
+    if (this.enemy?.socket || this.enemy?.bot) return;
+    this.addBot(difficulty);
   }
 
   seatByToken(token: string): Seat | null {
@@ -184,8 +230,10 @@ class Room {
       reconnectMs: RECONNECT_MS,
       snapshot,
     });
+    if (this.sim.phase === 'finished') this.sendSummary();
     if (rejoined) this.say('对手已重连');
     else if (this.sim.phase === 'waiting') this.sayTo(socket, '已进入房间，等待对手');
+    else if (this.enemy?.bot) this.sayTo(socket, `电脑对手（${this.enemy.difficulty === 'easy' ? '简单' : '普通'}）已就位`);
   }
 
   onClose(socket: WebSocket): void {
@@ -252,7 +300,7 @@ class Room {
     }
   }
 
-  private applyCommand(seat: Seat, socket: WebSocket, seq: number, clientTick: number, raw: unknown): void {
+  private applyCommand(seat: Seat, socket: WebSocket | null, seq: number, clientTick: number, raw: unknown): void {
     const prior = seat.log.recall(seq);
     if (prior) {
       this.reply(socket, seq, prior.tick, prior.clientTick, prior.ok, prior.reason);
@@ -289,20 +337,33 @@ class Room {
   }
 
   private reply(
-    socket: WebSocket,
+    socket: WebSocket | null,
     seq: number,
     tick: number,
     clientTick: number,
     ok: boolean,
     reason?: string,
   ): void {
+    if (!socket) return;
     if (ok) this.send(socket, { t: 'ack', seq, tick, clientTick });
     else this.send(socket, { t: 'nack', seq, tick, clientTick, reason: reason ?? '指令被拒绝' });
   }
 
+  private maybeAi(now: number): void {
+    for (const seat of [this.player, this.enemy]) {
+      if (!seat?.bot || !seat.difficulty || now < seat.aiNext) continue;
+      seat.aiNext = now + (seat.difficulty === 'easy' ? 1000 : 500);
+      for (const command of planAi(this.sim, seat.faction, seat.difficulty)) {
+        const seq = seat.nextSeq++;
+        this.applyCommand(seat, null, seq, this.sim.tick, command);
+      }
+    }
+  }
+
   private maybeStart(): void {
     if (this.sim.phase !== 'waiting') return;
-    if (!this.player?.socket || !this.enemy?.socket) return;
+    const enemyReady = Boolean(this.enemy?.socket || this.enemy?.bot);
+    if (!this.player?.socket || !enemyReady) return;
     this.sim.startMatch();
     this.nextAt = Date.now() + this.tickMs;
     this.say('对手已加入，战斗开始');
@@ -311,12 +372,22 @@ class Room {
 
   private expireSeats(): void {
     for (const seat of [this.player, this.enemy]) {
-      if (!seat?.disconnectedAt || seat.abandon) continue;
+      if (!seat || seat.bot || !seat.disconnectedAt || seat.abandon) continue;
       if (Date.now() - seat.disconnectedAt < RECONNECT_MS) continue;
       seat.abandon = true;
       seat.token = '';
       seat.disconnectedAt = null;
-      this.say('对手重连超时，其单位仍留在战场上');
+      this.sim.forfeit(seat.faction, 'disconnect');
+      this.say('对手断线超时，判定落败');
+    }
+  }
+
+  private sendSummary(): void {
+    if (this.summarized) return;
+    this.summarized = true;
+    const message: ServerMessage = { t: 'summary', summary: this.sim.summary() };
+    for (const seat of [this.player, this.enemy]) {
+      if (seat?.socket) this.send(seat.socket, message);
     }
   }
 
@@ -371,7 +442,14 @@ class RoomManager {
     return this.rooms.size;
   }
 
-  join(socket: WebSocket, roomCode?: string, token?: string): void {
+  join(socket: WebSocket, roomCode?: string, token?: string, versus?: 'ai' | 'pvp', difficulty?: AiDifficulty): void {
+    if (versus === 'ai' && !token) {
+      const room = this.create(this.freshCode());
+      this.bindSocket(room, socket);
+      room.addSeat('player', socket);
+      room.addBot(difficulty === 'easy' ? 'easy' : 'normal');
+      return;
+    }
     const code = roomCode?.trim().toUpperCase();
     if (token && code) {
       const room = this.rooms.get(code);
@@ -512,13 +590,18 @@ wss.on('connection', (socket) => {
         return;
       }
       if (message.t === 'join') {
-        manager.join(socket, message.roomCode, message.token);
+        const difficulty = message.difficulty === 'easy' || message.difficulty === 'normal' ? message.difficulty : undefined;
+        manager.join(socket, message.roomCode, message.token, message.versus, difficulty);
         return;
       }
       const room = socketRoom.get(socket);
       if (!room) return;
       if (message.t === 'command') room.onCommand(socket, message.seq, message.clientTick, message.command);
       if (message.t === 'baseline') room.onBaseline(socket, message.tick);
+      if (message.t === 'fill-ai') {
+        const difficulty = message.difficulty === 'easy' ? 'easy' : 'normal';
+        room.fillAi(socket, difficulty);
+      }
       if (message.t === 'ping') {
         send(socket, { t: 'pong', clientTime: message.clientTime, serverNow: Date.now(), tick: room.sim.tick });
       }

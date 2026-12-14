@@ -13,7 +13,19 @@ export type ClientCommand =
   | MoveCommand
   | { type: 'stop'; unitIds: number[] }
   | { type: 'attack'; entityIds: number[]; targetId: number }
-  | { type: 'produce'; kind: ProductionKind };
+  | { type: 'produce'; kind: ProductionKind }
+  | { type: 'surrender' };
+
+export type EndReason = 'hq' | 'wipe' | 'surrender' | 'disconnect';
+
+export interface MatchSummary {
+  winner: Faction | null;
+  reason: EndReason | null;
+  seconds: number;
+  kills: { player: number; enemy: number };
+  losses: { player: number; enemy: number };
+  produced: { player: number; enemy: number };
+}
 
 export interface SnapshotEntity {
   id: number;
@@ -57,9 +69,10 @@ export interface Snapshot {
 }
 
 export type ClientMessage =
-  | { t: 'join'; roomCode?: string; token?: string }
+  | { t: 'join'; roomCode?: string; token?: string; versus?: 'ai' | 'pvp'; difficulty?: 'easy' | 'normal' }
   | { t: 'command'; seq: number; clientTick: number; command: ClientCommand }
   | { t: 'baseline'; tick: number }
+  | { t: 'fill-ai'; difficulty?: 'easy' | 'normal' }
   | { t: 'ping'; clientTime: number };
 
 export type ServerMessage =
@@ -77,6 +90,7 @@ export type ServerMessage =
   | { t: 'nack'; seq: number; tick: number; clientTick: number; reason: string }
   | { t: 'system'; text: string }
   | { t: 'pong'; clientTime: number; serverNow: number; tick: number }
+  | { t: 'summary'; summary: MatchSummary }
   | { t: 'reject'; reason: string };
 
 export interface CommandResult {
@@ -109,6 +123,7 @@ function coord(n: unknown): number | null {
 export function parseCommand(raw: unknown): ClientCommand | null {
   if (!raw || typeof raw !== 'object') return null;
   const o = raw as Record<string, unknown>;
+  if (o.type === 'surrender') return { type: 'surrender' };
   if (o.type === 'produce' && (o.kind === 'tank' || o.kind === 'infantry' || o.kind === 'aircraft')) {
     return { type: 'produce', kind: o.kind };
   }

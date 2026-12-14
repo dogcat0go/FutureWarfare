@@ -17,6 +17,7 @@
     "bench": "tsx scripts/bench.ts",
     "verify": "tsx scripts/verify-match.ts",
     "netsim": "tsx scripts/netsim-test.ts",
+    "ai-match": "tsx scripts/ai-match.ts",
     "start": "node packages/server/dist/index.js",
     "preview": "vite preview --host 0.0.0.0 --port 5173"
   },
