@@ -14,6 +14,7 @@ import {
   MOCK_SNAPSHOT_HZ,
   MOCK_SNAPSHOT_MS,
   MOCK_START_RESOURCES,
+  MOCK_TICKET_TTL_MS,
   MOCK_TICK_HZ,
   MOCK_WS_PORT,
   WS_MAX_PAYLOAD,
@@ -97,9 +98,34 @@ export function startMockGateway(options?: { port?: number; mode?: Mode }): Prom
   let tick = 0;
 
   const httpServer = createServer(async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'content-type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
     if (req.url === '/health') {
       res.writeHead(HTTP_OK, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, mode }));
+      return;
+    }
+    if (req.url === '/ticket' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      let accountId = `mock-${Date.now()}`;
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const body = raw ? JSON.parse(raw) as { accountId?: string } : {};
+        if (body.accountId) accountId = body.accountId;
+      } catch {
+        res.writeHead(HTTP_BAD_REQUEST);
+        res.end();
+        return;
+      }
+      res.writeHead(HTTP_OK, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ticket: `mock-${accountId}`, accountId, expiresAt: Date.now() + MOCK_TICKET_TTL_MS }));
       return;
     }
     if (req.url === '/__mock/gateway' && req.method === 'GET') {

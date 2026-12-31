@@ -8,6 +8,13 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from '@fw/sim';
+import {
+  COMMAND_GAP_MS,
+  IDLE_MS,
+  PRODUCE_COOLDOWN_MS,
+  TicketBook,
+  normalizeAccountId,
+} from './session';
 
 const PORT = Number(process.env.PORT ?? 2567);
 const TICK_HZ = Number(process.env.TICK_HZ ?? 20);
@@ -15,6 +22,7 @@ const SNAPSHOT_HZ = Number(process.env.SNAPSHOT_HZ ?? 10);
 const RECONNECT_MS = Number(process.env.RECONNECT_MS ?? 20_000);
 const ROOM_TTL_MS = Number(process.env.ROOM_TTL_MS ?? 10 * 60_000);
 const SEQ_HISTORY_LIMIT = 256;
+const TICKET_BODY_LIMIT = 4096;
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -22,10 +30,15 @@ interface Seat {
   faction: Faction;
   seat: 'player' | 'enemy';
   token: string;
+  accountId: string;
   socket: WebSocket | null;
   disconnectedAt: number | null;
   abandon: boolean;
   seenSeq: Set<number>;
+  lastActionAt: number;
+  lastCommandAt: number;
+  lastProduceAt: number;
+  pingCount: number;
 }
 
 /**
@@ -71,6 +84,7 @@ class Room {
       this.pulse += 1;
       if (this.pulse % this.snapshotEvery === 0) this.broadcastSnapshot();
       this.expireSeats();
+      this.expireIdle();
       this.nextAt += this.tickMs;
       steps += 1;
     }
@@ -90,15 +104,21 @@ class Room {
     return !this.player?.socket && !this.enemy?.socket && !this.player && !this.enemy;
   }
 
-  addSeat(which: 'player' | 'enemy', socket: WebSocket): Seat {
+  addSeat(which: 'player' | 'enemy', socket: WebSocket, accountId: string): Seat {
+    const now = Date.now();
     const seat: Seat = {
       faction: which === 'player' ? Faction.Player : Faction.Enemy,
       seat: which,
       token: randomBytes(16).toString('hex'),
+      accountId,
       socket,
       disconnectedAt: null,
       abandon: false,
       seenSeq: new Set(),
+      lastActionAt: now,
+      lastCommandAt: 0,
+      lastProduceAt: 0,
+      pingCount: 0,
     };
     if (which === 'player') this.player = seat;
     else this.enemy = seat;
@@ -130,6 +150,7 @@ class Room {
     seat.socket = socket;
     seat.disconnectedAt = null;
     seat.abandon = false;
+    seat.lastActionAt = Date.now();
     this.send(socket, {
       t: 'welcome',
       roomId: this.id,
@@ -179,8 +200,42 @@ class Room {
       this.send(socket, { t: 'ack', seq, ok: false, reason: '无法识别的指令' });
       return;
     }
+    const now = Date.now();
+    if (this.isIdleBot(seat, now)) {
+      this.send(socket, { t: 'ack', seq, ok: false, reason: '长时间无操作' });
+      return;
+    }
+    if (now - seat.lastCommandAt < COMMAND_GAP_MS) {
+      this.send(socket, { t: 'ack', seq, ok: false, reason: '操作过于频繁' });
+      return;
+    }
+    if (command.type === 'produce' && now - seat.lastProduceAt < PRODUCE_COOLDOWN_MS) {
+      this.send(socket, { t: 'ack', seq, ok: false, reason: '冷却中' });
+      return;
+    }
+    seat.lastCommandAt = now;
+    seat.lastActionAt = now;
     const result = this.sim.submit(seat.faction, command);
+    if (result.ok && command.type === 'produce') seat.lastProduceAt = now;
     this.send(socket, { t: 'ack', seq, ok: result.ok, reason: result.reason });
+  }
+
+  onPing(socket: WebSocket, clientTime: number): void {
+    const seat = this.seatBySocket(socket);
+    if (!seat) return;
+    seat.pingCount += 1;
+    if (this.isIdleBot(seat, Date.now())) {
+      this.send(socket, { t: 'reject', reason: '长时间无操作' });
+      socket.close();
+      return;
+    }
+    this.send(socket, { t: 'pong', clientTime, serverNow: Date.now(), tick: this.sim.tick });
+  }
+
+  private isIdleBot(seat: Seat, now: number): boolean {
+    return this.sim.phase === 'playing'
+      && seat.pingCount > 0
+      && now - seat.lastActionAt > IDLE_MS;
   }
 
   private maybeStart(): void {
@@ -200,6 +255,17 @@ class Room {
       seat.token = '';
       seat.disconnectedAt = null;
       this.say('对手重连超时，其单位仍留在战场上');
+    }
+  }
+
+  private expireIdle(): void {
+    if (this.sim.phase !== 'playing') return;
+    const now = Date.now();
+    for (const seat of [this.player, this.enemy]) {
+      if (!seat?.socket || seat.abandon) continue;
+      if (!this.isIdleBot(seat, now)) continue;
+      this.send(seat.socket, { t: 'reject', reason: '长时间无操作' });
+      seat.socket.close();
     }
   }
 
@@ -228,12 +294,22 @@ class Room {
 
 class RoomManager {
   private rooms = new Map<string, Room>();
+  private tickets = new TicketBook();
+  private liveAccount = new Map<string, WebSocket>();
 
   get size(): number {
     return this.rooms.size;
   }
 
-  join(socket: WebSocket, roomCode?: string, token?: string): void {
+  issueTicket(accountId: unknown) {
+    return this.tickets.issue(normalizeAccountId(accountId));
+  }
+
+  sweepTickets(): void {
+    this.tickets.sweep();
+  }
+
+  join(socket: WebSocket, roomCode?: string, token?: string, ticket?: string): void {
     const code = roomCode?.trim().toUpperCase();
     if (token && code) {
       const room = this.rooms.get(code);
@@ -243,28 +319,39 @@ class RoomManager {
         socket.close();
         return;
       }
+      if (!this.claimAccount(seat.accountId, socket)) return;
       this.bindSocket(room, socket);
       room.bind(seat, socket);
       return;
     }
+
+    const consumed = this.tickets.consume(ticket);
+    if (!consumed.ok) {
+      send(socket, { t: 'reject', reason: consumed.reason });
+      socket.close();
+      return;
+    }
+    if (!this.claimAccount(consumed.accountId, socket)) return;
 
     if (code) {
       let room = this.rooms.get(code);
       if (!room) {
         room = this.create(code);
         this.bindSocket(room, socket);
-        room.addSeat('player', socket);
+        room.addSeat('player', socket, consumed.accountId);
         return;
       }
       if (room.sim.phase !== 'waiting') {
+        this.liveAccount.delete(consumed.accountId);
         send(socket, { t: 'reject', reason: '对局已开始，请用原凭证重连' });
         socket.close();
         return;
       }
       this.bindSocket(room, socket);
-      if (!room.player) room.addSeat('player', socket);
-      else if (!room.enemy) room.addSeat('enemy', socket);
+      if (!room.player) room.addSeat('player', socket, consumed.accountId);
+      else if (!room.enemy) room.addSeat('enemy', socket, consumed.accountId);
       else {
+        this.liveAccount.delete(consumed.accountId);
         send(socket, { t: 'reject', reason: '房间已满' });
         socket.close();
       }
@@ -274,13 +361,24 @@ class RoomManager {
     for (const room of this.rooms.values()) {
       if (room.sim.phase === 'waiting' && room.player?.socket && !room.enemy) {
         this.bindSocket(room, socket);
-        room.addSeat('enemy', socket);
+        room.addSeat('enemy', socket, consumed.accountId);
         return;
       }
     }
     const room = this.create(this.freshCode());
     this.bindSocket(room, socket);
-    room.addSeat('player', socket);
+    room.addSeat('player', socket, consumed.accountId);
+  }
+
+  private claimAccount(accountId: string, socket: WebSocket): boolean {
+    const live = this.liveAccount.get(accountId);
+    if (live && live !== socket && live.readyState === WebSocket.OPEN) {
+      send(socket, { t: 'reject', reason: '该账号已在线' });
+      socket.close();
+      return false;
+    }
+    this.liveAccount.set(accountId, socket);
+    return true;
   }
 
   private create(id: string): Room {
@@ -309,6 +407,9 @@ class RoomManager {
     const room = socketRoom.get(socket);
     socketRoom.delete(socket);
     room?.onClose(socket);
+    for (const [accountId, live] of this.liveAccount) {
+      if (live === socket) this.liveAccount.delete(accountId);
+    }
   }
 
   sweep(): void {
@@ -336,10 +437,48 @@ function send(socket: WebSocket, message: ServerMessage): void {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 }
 
-const httpServer = createServer((req, res) => {
+function cors(res: { setHeader: (k: string, v: string) => void }): void {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+}
+
+async function readBody(req: NodeJS.ReadableStream, limit: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buf.length;
+    if (size > limit) return '';
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+const httpServer = createServer(async (req, res) => {
+  cors(res);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, rooms: manager.size }));
+    return;
+  }
+  if (req.url === '/ticket' && req.method === 'POST') {
+    let accountId: unknown;
+    try {
+      const raw = await readBody(req, TICKET_BODY_LIMIT);
+      accountId = raw ? (JSON.parse(raw) as { accountId?: unknown }).accountId : undefined;
+    } catch {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(manager.issueTicket(accountId)));
     return;
   }
   res.writeHead(404);
@@ -359,24 +498,25 @@ wss.on('connection', (socket) => {
       return;
     }
     if (message.t === 'join') {
-      manager.join(socket, message.roomCode, message.token);
+      manager.join(socket, message.roomCode, message.token, message.ticket);
       return;
     }
     const room = socketRoom.get(socket);
     if (!room) return;
     if (message.t === 'command') room.onCommand(socket, message.seq, message.command);
-    if (message.t === 'ping') {
-      send(socket, { t: 'pong', clientTime: message.clientTime, serverNow: Date.now(), tick: room.sim.tick });
-    }
+    if (message.t === 'ping') room.onPing(socket, message.clientTime);
   });
   socket.on('close', () => manager.onClose(socket));
   socket.on('error', () => manager.onClose(socket));
 });
 
-setInterval(() => manager.sweep(), 5000);
+setInterval(() => {
+  manager.sweep();
+  manager.sweepTickets();
+}, 5000);
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(
-    `[server] ws://0.0.0.0:${PORT} tick=${TICK_HZ}Hz snapshot=${SNAPSHOT_HZ}Hz reconnect=${RECONNECT_MS}ms`,
+    `[server] ws://0.0.0.0:${PORT} tick=${TICK_HZ}Hz snapshot=${SNAPSHOT_HZ}Hz reconnect=${RECONNECT_MS}ms idle=${IDLE_MS}ms`,
   );
 });

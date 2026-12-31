@@ -14,7 +14,7 @@ npm run dev
 - 模拟服务器 `ws://0.0.0.0:2567`（健康检查 `http://127.0.0.1:2567/health`）
 - 客户端 `http://127.0.0.1:5173`
 
-打开两个标签页（或两台机器，客户端会连到当前主机名的 2567 端口）。点「快速匹配」，或一边「加入 / 创建」房间号、另一边输入同一个房间号。先进入的是蓝方（西），后进入的是红方（东）。摧毁对方基地获胜。
+打开两个标签页（或两台机器，客户端会连到当前主机名的 2567 端口）。点「快速匹配」，或一边「加入 / 创建」房间号、另一边输入同一个房间号。客户端会先领取进房凭证再入座。先进入的是蓝方（西），后进入的是红方（东）。摧毁对方基地获胜。
 
 生产构建：
 
@@ -24,7 +24,7 @@ npm start              # 或 ./scripts/start-server.sh
 npm run preview        # 预览客户端
 ```
 
-服务器环境变量：`PORT`（默认 2567）、`TICK_HZ`（20）、`SNAPSHOT_HZ`（10）、`RECONNECT_MS`（20000）、`ROOM_TTL_MS`。Docker：
+服务器环境变量：`PORT`（默认 2567）、`TICK_HZ`（20）、`SNAPSHOT_HZ`（10）、`RECONNECT_MS`（20000）、`ROOM_TTL_MS`、`TICKET_TTL_MS`（30000）、`IDLE_MS`（90000）、`PRODUCE_COOLDOWN_MS`（400）、`COMMAND_GAP_MS`（40）。进房前客户端会 `POST /ticket` 领取短时凭证。Docker：
 
 ```bash
 docker build -t future-warfare-server .

@@ -43,12 +43,33 @@ export interface TestClient {
   latest: Record<string, unknown> | null;
   last: Record<string, unknown> | null;
   acks: Array<Record<string, unknown>>;
+  reject: Record<string, unknown> | null;
+  closed: boolean;
+}
+
+export function httpOf(wsUrl: string): string {
+  return wsUrl.replace(/^ws/, 'http');
+}
+
+export async function issueTicket(
+  wsUrl: string,
+  accountId?: string,
+): Promise<{ ticket: string; accountId: string; expiresAt: number }> {
+  const response = await fetch(`${httpOf(wsUrl)}/ticket`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(accountId ? { accountId } : {}),
+  });
+  if (!response.ok) fail(`领取进房凭证失败 ${response.status}`);
+  return response.json() as Promise<{ ticket: string; accountId: string; expiresAt: number }>;
 }
 
 export function connectWs(url: string): Promise<TestClient> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url);
-    const client: TestClient = { ws, welcome: null, latest: null, last: null, acks: [] };
+    const client: TestClient = {
+      ws, welcome: null, latest: null, last: null, acks: [], reject: null, closed: false,
+    };
     ws.on('message', (data) => {
       const msg = JSON.parse(data.toString()) as Record<string, unknown>;
       client.last = msg;
@@ -58,10 +79,22 @@ export function connectWs(url: string): Promise<TestClient> {
       }
       if (msg.t === 'snapshot') client.latest = msg.snapshot as Record<string, unknown>;
       if (msg.t === 'ack') client.acks.push(msg);
+      if (msg.t === 'reject') client.reject = msg;
     });
+    ws.on('close', () => { client.closed = true; });
     ws.once('open', () => resolve(client));
     ws.once('error', () => reject(new Error(`连不上 ${url}`)));
   });
+}
+
+export async function joinWithTicket(
+  client: TestClient,
+  wsUrl: string,
+  roomCode?: string,
+  accountId?: string,
+): Promise<void> {
+  const issued = await issueTicket(wsUrl, accountId);
+  send(client, { t: 'join', roomCode, ticket: issued.ticket });
 }
 
 export function send(client: TestClient, payload: unknown): void {

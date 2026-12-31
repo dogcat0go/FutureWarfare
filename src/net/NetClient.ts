@@ -1,6 +1,7 @@
 import type { ClientCommand, ServerMessage, Snapshot } from '@fw/sim';
 
 const STORAGE_KEY = 'fw-reconnect';
+const ACCOUNT_KEY = 'fw-account';
 
 export function defaultWsUrl(): string {
   const fromQuery = new URLSearchParams(location.search).get('ws');
@@ -32,7 +33,7 @@ export class NetClient {
   private socket: WebSocket | null = null;
   private url = '';
   private seq = 1;
-  private pending: { roomCode?: string; token?: string } | null = null;
+  private pending: { roomCode?: string; token?: string; ticket?: string } | null = null;
   private reconnectTimer = 0;
   private droppedAt = 0;
   private allowReconnect = false;
@@ -65,7 +66,7 @@ export class NetClient {
     };
     this.manualClose = false;
     this.allowReconnect = false;
-    this.open();
+    void this.openWithTicket();
   }
 
   sendCommand(command: ClientCommand): number {
@@ -81,6 +82,34 @@ export class NetClient {
     this.socket?.close();
   }
 
+  private async openWithTicket(): Promise<void> {
+    if (!this.pending?.token) {
+      try {
+        this.pending = { ...this.pending, ticket: await this.fetchTicket() };
+      } catch {
+        this.onReject?.('无法获取进房凭证');
+        this.onStatus?.('无法获取进房凭证');
+        return;
+      }
+    }
+    this.open();
+  }
+
+  private async fetchTicket(): Promise<string> {
+    const http = this.url.replace(/^ws/, 'http');
+    const accountId = sessionStorage.getItem(ACCOUNT_KEY) ?? undefined;
+    const response = await fetch(`${http}/ticket`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accountId }),
+    });
+    if (!response.ok) throw new Error('ticket http');
+    const body = await response.json() as { ticket?: string; accountId?: string };
+    if (!body.ticket) throw new Error('ticket missing');
+    if (body.accountId) sessionStorage.setItem(ACCOUNT_KEY, body.accountId);
+    return body.ticket;
+  }
+
   private open(): void {
     this.socket?.close();
     const socket = new WebSocket(this.url);
@@ -94,6 +123,7 @@ export class NetClient {
         t: 'join',
         roomCode: pending.roomCode,
         token: pending.token,
+        ticket: pending.ticket,
       }));
     });
     socket.addEventListener('message', (event) => {

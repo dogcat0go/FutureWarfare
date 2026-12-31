@@ -50,7 +50,34 @@ export function startGatewayProxy(options?: {
     ?? `ws://127.0.0.1:${process.env.GAME_WS_PORT ?? GAME_WS_PORT}`;
   let rules = options?.rules ?? loadRules();
 
+  const upstreamHttp = upstreamUrl.replace(/^ws/, 'http');
   const httpServer = createServer(async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Headers', 'content-type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    if (req.url === '/ticket' && req.method === 'POST') {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      try {
+        const upstream = await fetch(`${upstreamHttp}/ticket`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.concat(chunks).toString('utf8') || '{}',
+        });
+        const text = await upstream.text();
+        res.writeHead(upstream.status, { 'content-type': 'application/json' });
+        res.end(text);
+      } catch {
+        res.writeHead(HTTP_BAD_REQUEST);
+        res.end();
+      }
+      return;
+    }
     if (req.url === '/health') {
       res.writeHead(HTTP_OK, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: true, upstream: upstreamUrl, rules }));

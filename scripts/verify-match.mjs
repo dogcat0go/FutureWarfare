@@ -8,6 +8,7 @@
 import WebSocket from 'ws';
 
 const url = process.env.WS_URL ?? 'ws://127.0.0.1:2567';
+const ticketUrl = url.replace(/^ws/, 'http') + '/ticket';
 
 function fail(message) {
   console.error('失败:', message);
@@ -38,6 +39,17 @@ function send(client, payload) {
   client.ws.send(JSON.stringify(payload));
 }
 
+async function joinWithTicket(client, roomCode) {
+  const response = await fetch(ticketUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: '{}',
+  });
+  if (!response.ok) fail(`领取进房凭证失败 ${response.status}`);
+  const body = await response.json();
+  send(client, { t: 'join', roomCode, ticket: body.ticket });
+}
+
 async function until(client, pred, ms, label) {
   const start = Date.now();
   while (Date.now() - start < ms) {
@@ -54,9 +66,9 @@ function units(snap, faction) {
 const room = `V${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
 const alpha = await connect();
 const beta = await connect();
-send(alpha, { t: 'join', roomCode: room });
+await joinWithTicket(alpha, room);
 await until(alpha, () => alpha.welcome, 4000, '甲方没有进入房间');
-send(beta, { t: 'join', roomCode: room });
+await joinWithTicket(beta, room);
 await until(beta, () => beta.welcome, 4000, '乙方没有进入房间');
 
 if (alpha.welcome.seat === beta.welcome.seat) fail('两边坐到了同一个座位');
