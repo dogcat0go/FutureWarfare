@@ -1,7 +1,7 @@
 import { startMockGateway } from '../gateway-mock.ts';
 import { TEST_GAME_WS_PORT, TEST_MOCK_WS_PORT } from '../constants.ts';
 import {
-  connectWs, fail, send, sleep, spawnTsx, until, waitHttp,
+  connectWs, fail, joinWithTicket, send, sleep, spawnTsx, until, waitHttp,
 } from './helpers.ts';
 
 function resourcesOf(snap: Record<string, unknown> | null, side: 'player' | 'enemy'): number {
@@ -17,9 +17,9 @@ function unitCount(snap: Record<string, unknown> | null, faction: string): numbe
 async function pair(url: string, room: string) {
   const a = await connectWs(url);
   const b = await connectWs(url);
-  send(a, { t: 'join', roomCode: room });
+  await joinWithTicket(a, url, room);
   await until(() => a.welcome, 4000, '甲方未进入');
-  send(b, { t: 'join', roomCode: room });
+  await joinWithTicket(b, url, room);
   await until(() => b.welcome, 4000, '乙方未进入');
   const blue = a.welcome?.seat === 'player' ? a : b;
   const red = blue === a ? b : a;

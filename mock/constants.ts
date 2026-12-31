@@ -16,6 +16,13 @@ export const TEST_MOCK_WS_PORT = 12568;
 export const TEST_PROXY_WS_PORT = 12569;
 export const TEST_GAME_WS_PORT = 12567;
 export const TEST_RECONNECT_GAME_PORT = 12577;
+export const TEST_ABUSE_GAME_PORT = 12587;
+
+export const TEST_TICKET_TTL_MS = 400;
+export const TEST_IDLE_MS = 800;
+export const TEST_PRODUCE_COOLDOWN_MS = 700;
+export const TEST_IDLE_WAIT_MS = 1200;
+export const TEST_EXPIRE_WAIT_MS = 600;
 
 export const CDN_DIR = 'data/fw_cdn_mock';
 export const CLIENT_BASE = '/client/';
@@ -49,6 +56,7 @@ export const MOCK_PRODUCE_COST_INFANTRY = 30;
 export const MOCK_PRODUCE_COST_TANK = 100;
 export const MOCK_PRODUCE_COST_AIRCRAFT = 150;
 export const MOCK_COOLDOWN_MS = 1500;
+export const MOCK_TICKET_TTL_MS = 30_000;
 export const MOCK_SNAPSHOT_MS = 200;
 
 export const RANGE_PROBE_END = 15;

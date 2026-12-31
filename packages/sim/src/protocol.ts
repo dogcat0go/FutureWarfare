@@ -54,7 +54,7 @@ export interface Snapshot {
 }
 
 export type ClientMessage =
-  | { t: 'join'; roomCode?: string; token?: string }
+  | { t: 'join'; roomCode?: string; token?: string; ticket?: string }
   | { t: 'command'; seq: number; command: ClientCommand }
   | { t: 'ping'; clientTime: number };
 

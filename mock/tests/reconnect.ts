@@ -6,7 +6,7 @@ import {
   TEST_RECONNECT_GAME_PORT,
 } from '../constants.ts';
 import {
-  connectWs, fail, send, sleep, spawnTsx, until, waitHttp,
+  connectWs, fail, joinWithTicket, send, sleep, spawnTsx, until, waitHttp,
 } from './helpers.ts';
 
 function playerResources(snap: Record<string, unknown> | null): number {
@@ -30,11 +30,12 @@ export async function runReconnect(): Promise<void> {
     await waitHttp(`http://127.0.0.1:${gamePort}/health`);
     await waitHttp(`http://127.0.0.1:${TEST_PROXY_WS_PORT}/health`);
     const url = `ws://127.0.0.1:${TEST_PROXY_WS_PORT}`;
+    const ticketBase = `ws://127.0.0.1:${gamePort}`;
     const a = await connectWs(url);
     const b = await connectWs(url);
-    send(a, { t: 'join', roomCode: 'RCN1' });
+    await joinWithTicket(a, ticketBase, 'RCN1');
     await until(() => a.welcome, 4000, '甲方未进房');
-    send(b, { t: 'join', roomCode: 'RCN1' });
+    await joinWithTicket(b, ticketBase, 'RCN1');
     await until(() => b.welcome, 4000, '乙方未进房');
     const blue = a.welcome?.seat === 'player' ? a : b;
     const red = blue === a ? b : a;
