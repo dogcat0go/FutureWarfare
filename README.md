@@ -45,6 +45,14 @@ npm run bench
 npm run verify
 ```
 
+本地 Mock 测试（CDN 清单校验、Mock 网关、弱网代理、完整性/重放/重连用例）见 [mock/README.md](mock/README.md)：
+
+```bash
+npm run mock:pack
+npm run mock
+npm run mock:test
+```
+
 ## 操作
 
 | 操作 | 功能 |

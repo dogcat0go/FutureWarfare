@@ -3,6 +3,8 @@ import type { ClientCommand, ServerMessage, Snapshot } from '@fw/sim';
 const STORAGE_KEY = 'fw-reconnect';
 
 export function defaultWsUrl(): string {
+  const fromQuery = new URLSearchParams(location.search).get('ws');
+  if (fromQuery) return fromQuery;
   const configured = import.meta.env.VITE_WS_URL;
   if (configured) return configured;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';

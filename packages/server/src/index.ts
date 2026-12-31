@@ -14,6 +14,7 @@ const TICK_HZ = Number(process.env.TICK_HZ ?? 20);
 const SNAPSHOT_HZ = Number(process.env.SNAPSHOT_HZ ?? 10);
 const RECONNECT_MS = Number(process.env.RECONNECT_MS ?? 20_000);
 const ROOM_TTL_MS = Number(process.env.ROOM_TTL_MS ?? 10 * 60_000);
+const SEQ_HISTORY_LIMIT = 256;
 
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -24,6 +25,7 @@ interface Seat {
   socket: WebSocket | null;
   disconnectedAt: number | null;
   abandon: boolean;
+  seenSeq: Set<number>;
 }
 
 /**
@@ -96,6 +98,7 @@ class Room {
       socket,
       disconnectedAt: null,
       abandon: false,
+      seenSeq: new Set(),
     };
     if (which === 'player') this.player = seat;
     else this.enemy = seat;
@@ -158,6 +161,19 @@ class Room {
   onCommand(socket: WebSocket, seq: number, raw: unknown): void {
     const seat = this.seatBySocket(socket);
     if (!seat) return;
+    if (!Number.isFinite(seq)) {
+      this.send(socket, { t: 'ack', seq, ok: false, reason: '无法识别的指令' });
+      return;
+    }
+    if (seat.seenSeq.has(seq)) {
+      this.send(socket, { t: 'ack', seq, ok: false, reason: '重复请求' });
+      return;
+    }
+    seat.seenSeq.add(seq);
+    if (seat.seenSeq.size > SEQ_HISTORY_LIMIT) {
+      const oldest = seat.seenSeq.values().next().value;
+      if (oldest != null) seat.seenSeq.delete(oldest);
+    }
     const command = parseCommand(raw);
     if (!command) {
       this.send(socket, { t: 'ack', seq, ok: false, reason: '无法识别的指令' });
