@@ -20,6 +20,8 @@ import { ProjectileView } from '../view/ProjectileView';
 import { OrderMarkers } from '../view/OrderMarkers';
 import type { ProductionKind, Snapshot } from '@fw/sim';
 
+const PRODUCE_LOCK_TIMEOUT_MS = 4500;
+
 export class Game {
   readonly world = new ECSWorld();
   readonly sceneManager: SceneManager;
@@ -50,6 +52,8 @@ export class Game {
   private running = false;
   private outcomeShown = false;
   private focused = false;
+  private produceSeq = 0;
+  private produceTimer = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.sceneManager = new SceneManager(canvas);
@@ -105,10 +109,12 @@ export class Game {
       this.lobbyStatus.textContent = reason;
       this.lobby.classList.remove('hidden');
     };
-    this.net.onAck = (_seq, ok, reason) => {
+    this.net.onAck = (seq, ok, reason) => {
+      if (seq === this.produceSeq) this.unlockProduce();
       if (!ok && reason) this.toast.error(reason);
     };
     this.net.onWelcome = (message) => {
+      this.unlockProduce();
       this.outcomeShown = false;
       this.focused = false;
       this.rtsMode.localFaction = message.seat === 'enemy' ? Faction.Enemy : Faction.Player;
@@ -173,8 +179,18 @@ export class Game {
   }
 
   private produce(kind: ProductionKind): void {
-    if (!this.latest || this.latest.phase !== 'playing') return;
-    this.net.sendCommand({ type: 'produce', kind });
+    if (!this.latest || this.latest.phase !== 'playing' || this.produceSeq) return;
+    this.produceSeq = this.net.sendCommand({ type: 'produce', kind });
+    this.productionPanel.setBusy(true);
+    window.clearTimeout(this.produceTimer);
+    this.produceTimer = window.setTimeout(() => this.unlockProduce(), PRODUCE_LOCK_TIMEOUT_MS);
+  }
+
+  private unlockProduce(): void {
+    this.produceSeq = 0;
+    window.clearTimeout(this.produceTimer);
+    this.produceTimer = 0;
+    this.productionPanel.setBusy(false);
   }
 
   private maybeFocus(snapshot: Snapshot): void {

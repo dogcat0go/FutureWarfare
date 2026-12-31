@@ -1,3 +1,4 @@
 node_modules/
 dist/
 *.local
+data/fw_cdn_mock/
